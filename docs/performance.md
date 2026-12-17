@@ -9,6 +9,8 @@ These boundaries produce very different speedups.
   strong scaling, rooflines, launch overhead and Devito comparisons.
 * [Population experiments](population-performance.md) covers scheduling,
   workspace size, GPU activity and reduction precision.
+* [Reverse-mode storage](#reverse-mode-storage) compares four ways to
+  recover the incident field information needed for a gradient.
 * [Machine-readable measurements](../benchmarks/results/) contain the
   trials, controls and numerical checks. Run commands from the checkout
   root using the [build guide](build.md). Generate fresh data under
@@ -168,11 +170,123 @@ python -m benchmarks.cuda.plot_gpu
 python -m benchmarks.inversion.plot_batch
 ```
 
+## Reverse-mode storage
+
+The [discrete adjoint](numerics.md#derivatives-with-respect-to-squared-slowness)
+needs the coefficient $H_n$ at each variable cell in reverse time order.
+The two propagating wavefields still span the whole grid. Let $N=n_x n_z$,
+$A$ be the number of variable cells, $S=n_t-2$ and $b$ the bytes per
+scalar. In addition to the history below, each [CPU shot](../native/src/adjoint.cpp)
+uses seven planes for the incident triple, $H_n$, two adjoint levels and
+a gradient. Total scratch for $P$ concurrent shots is $Pb(7N+\text{history})$.
+
+| `storage` | What the reverse pass reads | History scalars per shot | Extra forward updates per shot |
+|---|---|---:|---:|
+| `full` | Every incident plane, including the two initial zeros | $(S+2)N$ | 0 |
+| `selective` | $H_n$ at variable cells only | $SA$ | 0 |
+| `checkpoint` | Two levels at each restart and one replayed block of coefficients | $2N\lfloor(S-1)/I\rfloor+IA$ | $S$ |
+| `recompute` | Last incident triple, then successively shorter prefixes from rest | 0 | $S(S-1)/2$ |
+
+For checkpoint interval $I$, block zero starts from rest. All other
+blocks need a stored pair. With `interval=0` minimise the exact count
+over $1\le I\le S$. While the floor term is constant, only the first
+interval can improve the minimum. On a 65² grid with 192 updates and
+33² variable cells this chose 39, using 0.81 MiB of FP64 scratch. The
+same calculation at intervals 4, 16, 64 and 192 gave 3.29, 1.07, 0.89
+and 1.82 MiB. The automatic choice minimises space, regardless of time.
+
+`memory_bytes` caps the additional numerical buffers across shots.
+The solver rejects a positive limit too small for one shot. Allow extra
+space for the persistent solver, host inputs and results, allocator,
+runtime and optimiser. [CUDA](../native/src/adjoint_cuda.cuh) retains
+full history for one shot at a time. For $G$ gathers, $R$ receivers
+and $Q=Gn_tR$ samples the extra device storage for a weighted gradient
+is $b[(S+2+g)N+2Q]$, with $g=1$ for one gather and 2 otherwise.
+Omitting the weights saves $bQ$ bytes. The two rolling levels already
+belong to the solver.
+
+### Measured trade-offs
+
+The [39 cases](../benchmarks/results/inversion/adjoint-storage.csv)
+use a smooth speed anomaly, fourth-order differences, a sponge, twelve
+receivers and three sequential shots unless varied. Every repeated
+prediction, residual, loss and projected gradient equalled the serial
+full-history result exactly in its field precision. The main comparison
+uses 129² nodes, 65² variable cells, 384 updates and FP64.
+
+| Execution | Storage | Workers | Scratch MiB | Peak host RSS MiB | Median ms |
+|---|---|---:|---:|---:|---:|
+| Serial | Full | 1 | 49.90 | 83.71 | 130.34 |
+| Serial | Selective | 1 | 13.27 | 47.12 | 102.36 |
+| Serial | Checkpoint, 55 | 1 | 4.19 | 37.95 | 144.21 |
+| OpenMP | Full | 3 | 149.69 | 183.50 | 94.34 |
+| OpenMP | Checkpoint, 55 | 3 | 12.56 | 46.33 | 53.00 |
+| OpenMP, 56 MiB cap | Full | 1 | 49.90 | 83.91 | 125.21 |
+| OpenMP, 56 MiB cap | Selective | 3 | 39.80 | 73.77 | 51.73 |
+| OpenMP, 56 MiB cap | Checkpoint, 55 | 3 | 12.56 | 46.29 | 54.86 |
+| CUDA | Full | 1 shot at a time | 49.47 device | 139.26 | 99.59 |
+
+Replaying once cost time on a single core. With a 56 MiB cap it let
+all three shots advance concurrently and more than halved elapsed time
+relative to full storage. Selective storage also fit all three and
+avoided replay. Its advantage depends on the mask. Allowing all 65²
+cells to vary in the smaller case left only 6.41 versus 6.48 MiB for
+selective and full storage. For the central 33² region CUDA took
+45.13 ms versus 12.81 ms for serial full history. At 129² CUDA was
+faster than serial full history but slower than checkpointed OpenMP.
+
+* At 33², doubling the record from 48 to 96 updates raised serial
+  full-history time from 0.94 to 1.85 ms. Recomputing prefixes took
+  10.05 and 41.01 ms, consistent with quadratic work.
+* At 65², doubling updates from 96 to 192 raised FP64 full scratch
+  from 3.38 to 6.48 MiB. At 192 updates FP32 halved space to 3.24 MiB
+  but took 28.30 ms. A separate replay found 588 subnormals among
+  54,925 sampled incident values from the final shot in FP32 and none
+  in FP64.
+
+The [FP32 control](../benchmarks/results/inversion/adjoint-underflow.csv)
+repeated the 65² full-history case four times in one process. Gradual
+underflow gave medians of 30.17 and 27.19 ms in the first and last runs.
+Treating subnormal inputs and outputs as zero gave 16.53 and 15.25 ms
+in the middle two runs. The loss and gradient norm were unchanged here.
+This explains much of the slowdown on this host, consistent with
+[earlier propagation controls](propagation-performance.md#serial-reference).
+Flushing changes the arithmetic and can discard weak signals. The solver
+leaves the caller's mode intact.
+
+### Repeating the storage comparison
+
+The [driver](../benchmarks/inversion/adjoint_storage.py) starts a fresh
+Linux process per case. One warm-up precedes three timed `loss_gradient`
+calls including allocations, forward propagation, replay, reverse
+propagation, transfers and Python results. Survey construction and
+observation synthesis precede timing. Read the process high-water mark
+before the full-history control. RSS includes the host runtime and
+excludes device memory. Scratch counts sum requested buffer sizes.
+These short runs on the [test laptop](#measurement-host-and-calibration)
+do not resolve small timing differences.
+
+Use the [release build](build.md#native-python-openmp-and-cuda) with
+OpenMP, default strict arithmetic and optional CUDA. Omit `--cuda` on
+a CPU-only installation.
+
+```bash
+mkdir -p runs/benchmarks
+export OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=false OMP_NUM_THREADS=3
+export OMP_PROC_BIND=spread OMP_PLACES=threads GOMP_SPINCOUNT=1000
+unset OMP_WAIT_POLICY OMP_THREAD_LIMIT
+python benchmarks/inversion/adjoint_storage.py --cuda > runs/benchmarks/adjoint-storage.csv
+# Optional x86-64 control, using cc to switch modes inside this process only
+python benchmarks/inversion/adjoint_storage.py --underflow-control > runs/benchmarks/adjoint-underflow.csv
+```
+
 ## Measurement sources
 
-The unsuffixed challenge files above measure the shared-figure reporting
-path used in this tree. The other tables describe the following exact revisions. The
-commands in these guides run equivalent experiments with the current
+The unsuffixed challenge files measure the shared-figure reporting
+path used in this tree. The derivative, storage and field experiments
+also use the current implementation. Earlier measurements use the
+following revisions. The commands in these guides run equivalent
+experiments with the current
 checkout. For the original experiments use the indicated source and driver
 revisions with the same environment.
 

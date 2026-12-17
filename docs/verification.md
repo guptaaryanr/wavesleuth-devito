@@ -848,3 +848,148 @@ for tool in memcheck initcheck racecheck synccheck; do
         build/cuda/native/wavesleuth_test_cuda --quick
 done
 ```
+
+
+## Discrete Jacobian and gradient
+
+### Independent matrix check
+
+The [derivative tests](../tests/test_derivatives.py) differentiate a
+second implementation of the forward map. The tiny reference uses a
+dense Kronecker sum for space, tensor-product hats for sources and
+receivers, and a separate complex-valued recurrence. Using the
+[discrete model](numerics.md#derivatives-with-respect-to-squared-slowness)
+with $D=M+k\,\mathrm{diag}(\eta)$, advance by
+
+$$
+D u^{n+1} = (M+D+k^2L)u^n-Mu^{n-1}+D a_n.
+$$
+
+Here $a_n$ is the deposited kick proportional to $1/m$. Use the
+tridiagonal matrix $B$ with diagonal 2 and off-diagonals −1 for each
+axis. At fourth order replace $B$ by $B+B^2/12$ before multiplying by
+$-1/h^2$. A Dirichlet wall uses only the free interior. For zero
+extension, add one to each endpoint diagonal of $B^2$ before scaling.
+This restores the stencil paths that would leave the grid and return.
+Sponge damping varies spatially on the zero-extended domain.
+
+Every operation in this reference is analytic near the positive model.
+With $\epsilon=10^{-24}$ take each column from
+
+$$
+J_{:,i} = \operatorname{Im}F(m+\mathrm{i}\epsilon e_i)/\epsilon
+          + O(\epsilon^2).
+$$
+
+The imaginary channel carries the perturbation without subtracting two
+nearly equal real traces. This calculation uses neither a tangent nor
+an adjoint solve. Compare the full matrix against every native basis
+action, then compare its literal transpose and $J^TW^2 r$ against the
+native reverse action and weighted gradient. A dot product alone could
+miss a shared error in the two matrix-free implementations.
+
+The grid has 6 × 7 nodes with spacings 0.15 and 0.1875, heterogeneous
+speed, 37 trace rows, four sources and five receivers. Some points
+coincide, one load straddles the wall and another sits on a corner.
+Order two sums sources into one gather and order four records four
+gathers independently. The matrix has 42 columns and 185 or 740 rows.
+Check both field precisions with zero extension, a two-cell sponge and
+fixed walls. Require relative errors below 5e−5 in FP32 and 1e−12 in
+FP64, using Euclidean norms for vectors and the Frobenius norm for
+matrices. Also require exact equality between traces generated from
+velocity and its stored squared slowness by the serial solver.
+
+A three-row survey isolates the only kick. A colocated receiver on a
+free grid node must give derivative $-k^2 q_1/m^2$ even at a damped source. Both
+endpoint residuals have zero derivative. Other tests sum single-shot
+gradients, project onto a random set of free model entries and check
+the transpose identity and centred differences in three directions.
+
+The largest relative errors across the six serial cases per precision
+were as follows. The columns can attain their maxima on different
+problems.
+
+| Field | Predicted traces | Entire Jacobian | Transpose action | Weighted loss | Weighted gradient |
+|---|---:|---:|---:|---:|---:|
+| FP32 | 7.60e−7 | 5.06e−7 | 5.76e−7 | 6.88e−7 | 1.86e−6 |
+| FP64 | 1.72e−15 | 2.09e−15 | 4.10e−15 | 7.23e−16 | 6.74e−15 |
+
+### Linearisation, dot products and Taylor tests
+
+The [perturbation experiment](../benchmarks/inversion/verify_derivatives.py)
+uses a separate 17 × 21 grid, a smooth variable speed, three shots, five
+receivers, fourth-order differences and a three-cell sponge. Generate
+observations in a second medium with the original velocity solver.
+Mute one channel and apply amplitude weights of 0.5 and 1.5 to others.
+The model directions are $v=m\cos(\pi X)\cos(\pi Z)$ in normalised
+coordinates and $v=m\,\xi$ with independent uniform $\xi$ on $[-1,1]$.
+A separate random Gaussian trace seed $w$ tests the unweighted Jacobian.
+
+Define $a=\langle Jv,w\rangle$ and $b=\langle v,J^Tw\rangle$. Check
+$|a-b|/\max(|a|,|b|)$ below 5e−5 in FP32 and 1e−11 in FP64. Measure
+
+$$
+L(h)=\|F(m+hv)-F(m)-hJv\|_2,\qquad
+R(h)=|\Phi_W(m+hv)-\Phi_W(m)-h\langle\nabla\Phi_W,v\rangle|.
+$$
+
+Evaluate the two forward terms separately in field precision and the
+misfit and checks in double precision. For $h=2^{-p}$ with $p=5,6,7,8$,
+require every adjacent $\log_2(e(h)/e(h/2))$ between 1.8 and 2.2
+for both errors. Independently form centred differences of $F$ and
+$\Phi_W$ and compare with the tangent and gradient pairing. Each must
+reach relative error below 2e−3 in FP32 or 3e−8 in FP64 somewhere in
+the sweep. These checks separate quadratic convergence on a chosen
+interval from the best derivative approximation across step sizes.
+
+| Field and direction | Dot error | Orders of $L$ | Orders of $R$ | Best centred $Jv$ error ($p$) | Best centred slope error ($p$) |
+|---|---:|---:|---:|---:|---:|
+| FP32 smooth | 2.30e−7 | 1.988–1.994 | 1.916–1.988 | 8.42e−5 (9) | 2.53e−6 (9) |
+| FP32 random | 1.59e−6 | 1.998–2.002 | 1.993–2.000 | 1.08e−4 (8) | 1.67e−5 (10) |
+| FP64 smooth | 2.61e−15 | 1.988–1.997 | 1.916–1.980 | 1.16e−10 (18) | 4.25e−11 (20) |
+| FP64 random | 3.86e−15 | 2.001–2.002 | 1.993–1.997 | 2.03e−10 (18) | 9.48e−11 (24) |
+
+For example, the smooth FP64 $R$ fell from 6.35e−10 through 1.68e−10
+and 4.33e−11 to 1.10e−11 over three halvings. The
+[serial sweep](../benchmarks/results/inversion/derivatives.csv) also
+shows where smaller steps fail. At $p=2$ the smooth centred tangent
+error was 0.247 in both precisions. Truncation dominates there.
+Rounding errors in subtracting the two traces can grow as $1/h$ in
+the difference quotient. In FP32 the same tangent error climbed from
+8.42e−5 at $p=9$ to 0.172 at $p=20$. By $p=26$ every updated input
+rounded back to the original model. This occurred by $p=55$ in FP64.
+The centred differences then vanished, giving unit relative errors.
+Both raw remainders still shrank linearly with $h$ because only the
+subtracted first-order term remained. Small absolute remainders alone
+can therefore give misleading evidence of a correct gradient.
+
+### Repeating the checks
+
+The same dense matrices also check individual tangent, transpose and
+weighted gradient actions with a random active region on each accelerated
+backend. OpenMP uses up to two simultaneous shots with each of the four
+storage strategies. CUDA uses full storage. All 50 tests passed in the
+combined build. The two-worker OpenMP and strict CUDA sweeps each
+reproduced all 100 serial rows exactly apart from the execution label.
+This agreement is specific to these inputs and builds.
+
+The [native storage tests](../native/tests/test_adjoint.cpp) cover
+short records, partial final blocks, automatic checkpoint selection and
+workspace limits. The [storage experiment](performance.md#reverse-mode-storage)
+also compares complete weighted gradients with serial full history at
+larger sizes. An exact fit with weights of $10^{200}$ checks that the
+seed applies $W$ twice to the residual. Forming $W^2$ first can overflow
+even when the residual and the correct gradient are zero.
+
+With the [native extension](build.md#native-python-openmp-and-cuda)
+on `PYTHONPATH`, reproduce the matrix checks and perturbation sweeps.
+Omit any backends that were not built.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=FALSE OMP_NUM_THREADS=2
+python -m pytest tests/test_derivatives.py -q -s
+mkdir -p runs/benchmarks
+for mode in native openmp cuda; do
+  python -m benchmarks.inversion.verify_derivatives --execution "$mode" > "runs/benchmarks/derivatives-$mode.csv"
+done
+```
