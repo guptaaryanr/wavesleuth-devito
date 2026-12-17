@@ -1,7 +1,8 @@
 # WaveSleuth-Devito
 
-WaveSleuth estimates the location and shape of a velocity anomaly from
-synthetic acoustic receiver traces. A C++20 engine solves the 2D
+WaveSleuth estimates the shape of a velocity anomaly or reconstructs
+a spatially varying speed field from synthetic acoustic receiver traces.
+A C++20 engine solves the 2D
 constant-density wave equation with second- or fourth-order spatial
 differences, explicit time stepping, bilinear sources and receivers,
 and optional sponge damping. It runs in serial, with SIMD and OpenMP,
@@ -13,6 +14,12 @@ searches can evaluate entire populations and reduce objectives in native
 code. Blind challenges separate observations from answers. Active sensing
 adds sources using the current reconstruction.
 
+For [continuous fields](docs/inversion.md#continuous-field-reconstruction),
+`invert-field` updates squared slowness at each allowed grid point.
+The native solver computes derivatives without forming the Jacobian.
+Its [discrete adjoint](docs/numerics.md#derivatives-with-respect-to-squared-slowness)
+is checked against [independent small matrices](docs/verification.md#discrete-jacobian-and-gradient).
+
 ## What the experiments show
 
 All seven named problems produced the same winning geometry or mask
@@ -21,6 +28,12 @@ a coarse search recovered only 0.011 intersection over union (IoU).
 Staged refinement reached 0.895 on the same observations. The
 [verification results](docs/verification.md) also cover convergence,
 energy, reflection and arrival time independently of solver agreement.
+
+In a noise-free field experiment, four surrounding shots reduced speed
+RMSE from 0.04119 to 0.00529 in 16 updates. Limited angles gave a
+similar reduction in receiver loss but left 4.6 times the speed error.
+The [recovered fields and held-out traces](docs/inversion.md#how-well-do-the-recovered-fields-predict-new-observations)
+show what the original measurements missed.
 
 | Timed work | Result on the test laptop |
 |---|---|

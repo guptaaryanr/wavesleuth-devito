@@ -28,6 +28,37 @@ wavesleuth-devito challenge circle-easy --backend cuda --workload batched \
   --batch-size 25 --out-dir runs/gpu --quiet
 ```
 
+With the [native extension](../docs/build.md#native-python-openmp-and-cuda),
+reuse the first observation to estimate a speed at each of the inner
+32 × 32 grid points. This fit starts from a constant speed and uses
+no information about the circle's centre or radius.
+
+```bash
+wavesleuth-devito invert-field runs/circle/runs/circle-easy_obs.npz \
+  --out runs/field.npz --fixed-border 10 --storage checkpoint
+wavesleuth-devito validate --strict runs/field.npz
+python - <<'PY'
+import matplotlib.pyplot as plt
+import numpy as np
+
+with np.load("runs/field.npz") as result:
+    speed = result["velocity"]
+    x, z = (np.linspace(0, 1, n) for n in speed.shape)
+    plt.pcolormesh(x, z, speed.T, shading="nearest", cmap="RdBu_r", vmin=1.45, vmax=1.55)
+    plt.axis("equal")
+    plt.colorbar(label="Speed")
+    plt.xlabel("x")
+    plt.ylabel("z")
+    plt.savefig("runs/field.png")
+PY
+```
+
+Compare `runs/field.png` with the circle in the report. After eight
+updates the receiver loss fell about 30% here, but the peak speed
+was only 1.55 against a true speed of 2.2. The
+[field experiments](../docs/inversion.md#continuous-field-reconstruction)
+show why a good fit can still leave large speed errors.
+
 To test a hidden ellipse, retain the secret locally for scoring. Only
 share the files named by `shareable_public_files` in the manifest.
 The [artifact reference](../docs/schema.md) explains the redactions.

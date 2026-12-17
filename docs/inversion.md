@@ -1,4 +1,4 @@
-# Recovering geometry from receiver traces
+# Recovering geometry and material fields from receiver traces
 
 The named problems are synthetic. Observations and trials use the same
 discretisation and often share known shape parameters. Correct recovery
@@ -200,6 +200,168 @@ For a CPU control, use `execution="optimized"` and `strategy="serial"`.
 Parameter columns are x, z, radius and velocity.
 Order trace exports with `extract` on the first evaluation of a key.
 The cache retains only data scores.
+
+## Continuous field reconstruction
+
+To fit a field to an existing run, use the [native extension](build.md).
+For example, generate an observation from a familiar geometric model.
+
+```bash
+d=runs/field
+wavesleuth-devito generate-world --kind circle --acquisition-preset ring --out "$d/world.json"
+wavesleuth-devito simulate "$d/world.json" --backend native --no-wavefield --out "$d/obs.npz"
+wavesleuth-devito invert-field "$d/obs.npz" --out "$d/field.npz" \
+  --iterations 8 --fixed-border 14 --storage checkpoint
+wavesleuth-devito validate --strict "$d/field.npz"
+```
+
+The [field archive](schema.md#field-reconstruction-npz) contains the
+fitted velocities, squared slowness and loss history. This example
+started at the public background speed of 1.5. After eight updates the
+receiver loss dropped by 69%, while the speed error in the active region
+barely moved, from 0.2461 to 0.2444 RMS. The optimiser uses measured
+traces, the survey and the starting speed. It never reads the archived
+velocity grid, saved wavefields or secret answer. Compare against truth
+separately only for experiments where it is available.
+
+Use `--initial-speed` to override the starting speed, `--min-speed`
+and `--max-speed` for the admissible box and `--max-step` for the
+relative update cap. The CLI uses unit weights. In Python,
+[`reconstruct_field`](../src/wavesleuth_devito/field.py) accepts a
+`ForwardConfig`, observations and a scalar or spatial initial velocity.
+Pass a boolean `active` grid and sample-wise `weights` to change the
+allowed cells and the data norm. Both interfaces use FP64 for the solve.
+The serial CPU is the default. `--backend openmp --threads 4` distributes
+independent shots and `--backend cuda` requests GPU execution, which
+currently requires `--storage full`.
+`--memory-mib` limits [numerical scratch](performance.md#reverse-mode-storage)
+for the native computation. Use `--interval 0` for automatic checkpoint spacing.
+Reserve additional memory for the solver, input and output arrays,
+optimiser and runtime. Zero leaves the scratch budget uncapped.
+
+### Projected updates
+
+Choose a positive initial speed field $c_0$ and a set $A$ of cells
+allowed to change. Treat $m_0=c_0^{-2}$ as the background and use
+dimensionless perturbations $p$ with
+
+$$m=m_0(1+p),\quad p_i=0\ (i\notin A),\qquad
+c_{\max}^{-2}\le m_i\le c_{\min}^{-2}.$$
+
+Products and bounds act entry by entry. The upper speed must satisfy the
+application CFL screen of 0.85. The search never takes derivatives of a
+geometric mask. For observations $d$ and fixed nonnegative sample weights
+$W$, minimise
+
+$$\Phi=\tfrac12\|W(F(m)-d)\|_2^2,\qquad
+g_m=J^TW^2(F(m)-d),\qquad g_p=m_0g_m.$$
+
+Unit weights give ordinary least squares. Zero weights exclude dropped
+samples, and inverse standard deviations can express different noise
+levels. The [discrete gradient](numerics.md#derivatives-with-respect-to-squared-slowness)
+uses a second factor of $W$ from differentiating
+the weighted residual. Scaling by $m_0$ follows from
+$\delta m=m_0\delta p$.
+
+Remove fixed components of $g_p$ and those that would step out of
+an active bound. Initialise each search with
+$\delta p=-s\,g_p/\|g_p\|_\infty$ where $s=0.05$ by default. Thus
+the largest proposed change in squared slowness is at most 5% of
+the local background, independent of the source amplitude.
+Project $m+m_0\delta p$ into the box and call the actual displacement
+$\Delta m$. Componentwise clipping can shorten a step, but cannot
+reverse a component. Each nonzero component therefore contributes
+negatively to $g_m^T\Delta m$.
+
+Accept only a strict decrease satisfying the Armijo condition
+
+$$\Phi(m+\Delta m)\le\Phi(m)+10^{-4}g_m^T\Delta m.$$
+
+Otherwise halve the trial perturbation and project again. The test
+uses the feasible displacement because the unprojected slope can
+overstate the achievable decrease at a bound. Stop on a vanishing
+projected gradient, a failed line search after 16 trials or the
+iteration limit. Accepted losses include the initial value.
+
+### How well do the recovered fields predict new observations?
+
+![True speed, two recovered fields, convergence and a scan across uniform media](../benchmarks/results/inversion/field.png)
+
+The [experiment](../benchmarks/inversion/field_reconstruction.py) uses
+two smooth, compact cosine bumps of opposite sign on a 37 × 37 grid.
+Inside the dashed square 441 independent parameters can change. The
+eight-cell border stays at speed 1.5. Stars mark sources and circles
+mark receivers. Each survey uses four shots, twelve receivers, a
+7.5 Hz Ricker pulse, 220 samples at 0.004 s, fourth-order space and a
+five-cell sponge. All runs take 16 updates. The observations use the
+same discretisation and no noise, so this is a favourable synthetic
+test. There is no explicit smoothing or regularisation.
+
+The [history](../benchmarks/results/inversion/field-history.csv)
+records loss, active-region speed RMSE and spurious RMS speed changes
+where the true speed equals the background. The last column below is
+relative trace $L^2$ error on four other sources and four other
+receivers excluded from the inversion. Trials count forward predictions
+in the line search, in addition to the 16 gradient evaluations.
+
+| Change from surrounding array | Trials | Final / initial loss | Speed RMSE | Held-out error |
+|---|---:|---:|---:|---:|
+| Baseline | 51 | 0.002406 | 0.00529 | 0.00573 |
+| Limited angles | 69 | 0.002255 | 0.02449 | 0.06147 |
+| Start active cells at 1.35 | 25 | 0.000694 | 0.01944 | 0.02554 |
+| Start active cells at 1.70 | 21 | 0.000651 | 0.01368 | 0.01742 |
+| Step cap 0.005 | 16 | 0.231511 | 0.02622 | 0.06069 |
+| Upper speed 1.55 | 55 | 0.108241 | 0.02805 | 0.03665 |
+
+* The baseline starts at 1.5 with speed bounds [1.2, 1.9]. It reduces
+  speed RMSE from 0.04119 to 0.00529. Limited angles reach a similar
+  fraction of their own initial loss, but smear both features vertically
+  and give ten times the error on new data. Spurious RMS changes increase
+  from 0.00468 to 0.01489. Different initial losses make ratios alone
+  unsuitable for comparing physical quality across experiments.
+* The tighter box excludes the true peak. After update four the loss
+  falls another 29% while the speed RMSE rises from 0.02516 to 0.02805.
+  At the end 69 cells touch the upper bound. Both offset starts also
+  leave higher error after the same number of updates.
+* [Rescaling all weights](../benchmarks/results/inversion/field-scaling.csv)
+  by $10^{-3}$ and $10^3$ multiplies the gradient norm by $10^{-6}$ and
+  $10^6$. A fixed multiplier calibrated for a 5% initial update would
+  propose relative changes of $5\times10^{-8}$ and $5\times10^4$ before
+  projection. Normalisation gives the same first mass update within
+  $5.6\times10^{-17}$. A tenfold smaller step cap needs fewer trials
+  but leaves much more signal unexplained after 16 updates.
+
+### Non-uniqueness and cycle skipping
+
+With all instruments on $x=0.5$, reflection of the entire medium across
+that line leaves every path mirrored and the recordings unchanged.
+The [symmetry control](../benchmarks/results/inversion/field-symmetry.csv)
+measured **zero trace difference** for two fields separated by 1.217
+in Euclidean speed norm. Moving the instrument line to $x=0.4$ gave
+a relative trace difference of 0.344. More iterations cannot resolve
+the first ambiguity from those measurements.
+
+Panel F shows a [uniform-speed slice](../benchmarks/results/inversion/field-scan.csv)
+of the objective for a separate 65 × 65 model. An 11 Hz source and one
+receiver sit 0.6 units apart. The true speed of 1.5 gives zero loss.
+Other minima appear near **1.18 and 1.88**. The recorded peak in absolute
+amplitude is respectively 1.254 periods late and 0.891 periods early.
+These shifts exceed half a period, a warning for cycle skipping.
+At both secondary minima the directional derivative
+$-2\sum_i(g_m)_i/c^3$ changes from negative to positive across the
+neighbouring samples. A local search restricted to uniform speeds can
+therefore settle on the wrong arrival. This scan establishes minima
+along one direction only. The full field offers other directions.
+
+Reproduce the synthetic checks with the serial binding on `PYTHONPATH`.
+Use `--backend openmp --threads 3` or `--backend cuda` to repeat the
+six inversions with acceleration. Both repeated the serial history file
+byte for byte in the default build. The independent symmetry, scaling
+and scan controls stay serial.
+
+```bash
+python benchmarks/inversion/field_reconstruction.py --out-dir runs/benchmarks/field
+```
 
 ## Active acquisition
 

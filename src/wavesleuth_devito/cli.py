@@ -24,6 +24,7 @@ from .challenge import (
 )
 from .exceptions import DevitoUnavailableError, WaveSleuthError
 from .experiments import compare_acquisitions, run_demo
+from .field import invert_field
 from .inversion import grid_search_circle, grid_search_ellipse
 from .io import load_json, load_world, save_world
 from .metadata import PROJECT_NAME, __version__
@@ -143,6 +144,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_invert.add_argument("--radius-prior-weight", type=float, default=0.0)
     p_invert.add_argument("--velocity-prior-weight", type=float, default=0.0)
     p_invert.set_defaults(func=cmd_invert)
+
+    field = subparsers.add_parser("invert-field", help="Fit continuous squared slowness to observed traces.")
+    field.add_argument("run", help="Input observed run .npz path.")
+    field.add_argument("--out", required=True, help="Field reconstruction .npz path.")
+    field.add_argument("--initial-speed", type=float, help="Initial speed, defaulting to the public background.")
+    field.add_argument("--fixed-border", type=int, default=1, help="Width in grid cells held fixed on each side.")
+    field.add_argument("--min-speed", type=float, default=1.0)
+    field.add_argument("--max-speed", type=float, default=2.5)
+    field.add_argument("--iterations", type=int, default=8)
+    field.add_argument("--max-step", type=float, default=0.05, help="Maximum step relative to initial mass.")
+    field.add_argument("--backend", choices=("native", "openmp", "cuda"), default="native")
+    field.add_argument("--threads", type=int, default=1, help="Maximum concurrent CPU workers.")
+    field.add_argument("--storage", choices=("full", "selective", "checkpoint", "recompute"), default="full")
+    field.add_argument("--interval", type=int, default=0, help="Checkpoint interval, 0 for automatic.")
+    field.add_argument("--memory-mib", type=int, default=0, help="Native numerical scratch in MiB, 0 for no cap.")
+    field.set_defaults(func=cmd_invert_field)
 
     p_vworld = subparsers.add_parser("visualize-world", help="Plot a world velocity model.")
     p_vworld.add_argument("world", help="Input world JSON path.")
@@ -330,6 +347,18 @@ def cmd_simulate(args: argparse.Namespace) -> int:
         noise_seed=args.noise_seed,
     )
     print(f"wrote {args.out}")
+    return 0
+
+
+def cmd_invert_field(args: argparse.Namespace) -> int:
+    result = invert_field(
+        args.run, args.out, initial_speed=args.initial_speed, fixed_border=args.fixed_border,
+        min_speed=args.min_speed, max_speed=args.max_speed, iterations=args.iterations,
+        max_step=args.max_step, backend=args.backend, threads=args.threads, storage=args.storage,
+        interval=args.interval, memory_bytes=args.memory_mib * 1024**2,
+    )
+    _json_print(dict(out=args.out, backend=args.backend, steps=len(result.steps), trials=result.trials,
+                     initial_loss=float(result.loss[0]), final_loss=float(result.loss[-1]), stop=result.stop))
     return 0
 
 

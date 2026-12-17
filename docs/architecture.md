@@ -58,8 +58,8 @@ for a supplied array or `simulate_traces_for_velocity_model` for traces alone.
 Reuse a `ForwardTraceEngine` across models with fixed acquisition. To check
 a survey before running, `estimate_cfl` and `validate_stability` in
 [simulation.py](../src/wavesleuth_devito/simulation.py) accept the world and
-an optional velocity array. The application uses float32. The direct
-binding also supports float64.
+an optional velocity array. Acquisition and geometric searches use
+float32. Field reconstruction uses float64. The direct binding supports both.
 
 ```python
 from dataclasses import asdict
@@ -94,6 +94,52 @@ singleton gather dimension. Saved fields have shapes `(nx, nz)` and
 `(frame, nx, nz)` with stride `max(1, nt // 12)` starting at field zero.
 Both are `None` when disabled. Clean row $n$ samples field $n+1$ after
 injection.
+
+## Differentiating a survey
+
+The [field operator](../native/include/wavesleuth/adjoint.hpp) borrows
+a trace-only `ForwardSolver<T>` and the arrays in a `FieldRequest<T>`.
+Its model input `m` is squared slowness. With the survey above, compare
+the [two sides of the transpose identity](verification.md#discrete-jacobian-and-gradient)
+and compute a least-squares gradient at a uniform background.
+
+```python
+config = ForwardConfig.from_world(world, save_wavefield=False)
+solver = wavesleuth_native.Forward64(**asdict(config), execution="native")
+m = np.full(config.shape, 1 / 1.5**2)
+predicted = solver.predict_mass(m)
+w = predicted - traces
+direction = np.random.default_rng(7).standard_normal(m.shape)
+lhs = np.vdot(solver.jvp(m, direction), w)
+rhs = np.vdot(direction, solver.vjp(m, w))
+np.testing.assert_allclose(lhs, rhs, rtol=1e-10, atol=0)
+fit = solver.loss_gradient(m, traces, storage="checkpoint")
+print(fit["loss"], fit["gradient"].shape, fit["stats"])
+```
+
+Keep the gather dimension even for a single shot. `loss_gradient`
+returns predictions, raw residuals, a scalar loss, a model gradient
+and work counters. Optional `weights` multiply the residual sample by
+sample. On both reverse calls a Boolean `active` grid projects the
+returned gradient. Zero the same entries of the input direction before
+`jvp` when testing a restricted model. The [optimiser](../src/wavesleuth_devito/field.py)
+owns the bounds, scaling and line search.
+
+The [CPU implementation](../native/src/adjoint.cpp) uses the existing
+row stencil on each shot. With `execution="openmp"` set `threads` on
+the call to distribute independent shots. Workers have private fields
+and disjoint trace rows. Sum shot gradients in acquisition order after
+each group finishes. The [storage policy](performance.md#reverse-mode-storage)
+determines how many shot workspaces fit in `memory_bytes`.
+
+With `execution="cuda"` the [device implementation](../native/src/adjoint_cuda.cuh)
+advances one shot at a time using the solver's stream and resident
+survey. The tangent rolls three incident planes. Reverse calls require
+`storage="full"` and reuse one shot history across gathers. Each
+interaction overwrites the incident plane that has just reached its
+last use. One writer applies sparse loads in order, even at overlapping
+points. Dense updates and gradient accumulation run across grid cells.
+Only completed results and the error flag return to the host.
 
 ## SIMD and OpenMP
 

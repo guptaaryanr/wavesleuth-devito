@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import platform
 from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
 
-from .backends import backend_capabilities
+from .backends import ForwardConfig, backend_capabilities
 from .blind import sha256_file
+from .field import MAX_LINE_TRIALS, mass_bounds, validate_field_execution, validate_field_limits
 from .io import backend_from_run, load_json, load_run_npz, world_from_run
 from .metadata import ARTIFACT_SCHEMA_VERSION, PROJECT_NAME, __version__, base_metadata
 from .world import anomaly_kind, validate_world, velocity_model_from_world
@@ -138,6 +140,63 @@ def validate_run_file(path: str | Path) -> dict[str, Any]:
     except Exception as exc:
         errors.append(str(exc))
     return _status(not errors, kind="run", path=str(p), errors=errors, warnings=warnings, **extra)
+
+
+def _validate_field(path: Path, data: np.lib.npyio.NpzFile, *, strict: bool) -> dict[str, Any]:
+    """Check an invert-field archive without needing the native extension."""
+    errors = []
+    if data["method"].item() != "invert-field":
+        errors.append("unknown field inversion method")
+    cfg = ForwardConfig(**json.loads(data["survey_json"].item()))
+    initial, mass, active = data["initial_mass"], data["mass"], data["active"]
+    velocity = data["velocity"]
+    loss, steps = data["loss"], data["steps"]
+    predicted, observed = data["predicted"], data["observed"]
+    backend = data["backend"].item()
+    iterations, max_step, trials = (data[key].item() for key in ("iterations", "max_step", "trials"))
+    validate_field_limits(iterations, max_step)
+    if strict:
+        if data["project"].item() != PROJECT_NAME or data["schema_version"].item() != ARTIFACT_SCHEMA_VERSION:
+            errors.append("incompatible field schema")
+        if not data["version"].item() or not data["created_utc"].item():
+            errors.append("missing field provenance")
+        if cfg.save_wavefield is not False:
+            errors.append("field reconstruction requires a trace-only survey")
+        validate_field_execution(cfg, backend, data["threads"].item(), data["storage"].item(),
+                                 data["interval"].item(), data["memory_bytes"].item())
+        if any(field.dtype != np.float64 for field in (initial, mass, velocity, predicted, loss, steps)):
+            errors.append("expected FP64 model, prediction and history")
+    lower, upper = mass_bounds(cfg, float(data["min_speed"]), float(data["max_speed"]))
+    if any(x.shape != tuple(cfg.shape) for x in (initial, mass, active, velocity)):
+        errors.append("field shape differs from grid")
+    elif active.dtype != bool or not active.any():
+        errors.append("invalid active mask")
+    else:
+        for m in (initial, mass):
+            if not np.all((lower <= m) & (m <= upper)):
+                errors.append("squared slowness outside speed bounds")
+        if not np.array_equal(initial[~active], mass[~active]):
+            errors.append("a fixed cell changed")
+        if not np.all(mass > 0) or not np.allclose(velocity * np.sqrt(mass), 1, rtol=1e-12, atol=0):
+            errors.append("velocity disagrees with squared slowness")
+    stop = data["stop"].item()
+    if stop not in {"iteration_limit", "stationary", "line_search"} or (
+            (stop == "iteration_limit") != (steps.size == iterations)):
+        errors.append("invalid field termination status")
+    max_trials = MAX_LINE_TRIALS * (steps.size + (stop == "line_search"))
+    if (loss.ndim != 1 or not loss.size or steps.shape != (loss.size - 1,)
+            or not np.isfinite(loss).all() or np.any(loss < 0) or np.any(np.diff(loss) >= 0)
+            or not np.all((steps > 0) & (steps <= max_step)) or steps.size > iterations
+            or type(trials) is not int or not steps.size <= trials <= max_trials):
+        errors.append("invalid loss or step history")
+    if predicted.shape != cfg.trace_shape or observed.shape != cfg.trace_shape:
+        errors.append("trace shape differs from survey")
+    elif observed.dtype.kind not in "iuf" or predicted.dtype.kind not in "iuf":
+        errors.append("receiver traces must be real numeric samples")
+    elif loss.size and not np.isclose(0.5 * np.sum((predicted - observed)**2), loss[-1], rtol=1e-11, atol=0):
+        errors.append("final loss disagrees with receiver residuals")
+    return _status(not errors, kind="field", path=str(path), errors=errors, backend=backend,
+                   observation_backend=data["observation_backend"].item(), steps=int(steps.size))
 
 
 def validate_reconstruction_file(path: str | Path) -> dict[str, Any]:
@@ -282,6 +341,12 @@ def validate_artifact_path(path: str | Path, *, strict: bool = False) -> dict[st
             return validate_active_directory(p)
         return _status(False, kind="directory", path=str(p), errors=["directory is not a recognized challenge or active-demo output"])
     if p.suffix == ".npz":
+        try:
+            with np.load(p, allow_pickle=False) as data:
+                if "survey_json" in data:
+                    return _validate_field(p, data, strict=strict)
+        except Exception as exc:
+            return _status(False, kind="npz", path=str(p), errors=[str(exc)])
         return validate_run_file(p)
     if p.suffix.lower() == ".json":
         try:

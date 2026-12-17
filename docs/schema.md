@@ -13,7 +13,7 @@ A world JSON describes the endpoint-inclusive grid and extents, medium
 and anomaly, source and receiver coordinates, and simulation settings.
 The [loader](../src/wavesleuth_devito/io.py) reads compressed NPZ files
 without pickle. Spatial arrays use x then z, with contiguous z.
-The application stores floating-point arrays as float32.
+Observation files store floating-point arrays as float32.
 
 | NPZ member | Meaning |
 |---|---|
@@ -26,6 +26,29 @@ The application stores floating-point arrays as float32.
 Simultaneous sources share one gather. Sequential active rounds retain
 the shot axis even with one source. Inversion accepts both single-gather
 layouts. See [time indexing and noise](numerics.md).
+
+## Field reconstruction NPZ
+
+[`invert-field`](inversion.md#continuous-field-reconstruction) writes a
+separate, pickle-free archive. Its `survey_json` contains the geometry
+and numerical settings of a `ForwardConfig`. This archive omits the
+source world's anomaly description, truth arrays and saved wavefields.
+It includes both `backend` and `observation_backend`.
+
+| NPZ member | Meaning |
+|---|---|
+| `initial_mass`, `mass`, `velocity` | Initial and fitted squared slowness and final speed, float64 grids ordered (x, z) |
+| `active` | Boolean grid, true where updates are allowed |
+| `observed`, `predicted` | Observation and FP64 final prediction, both (gather, time, receiver) |
+| `loss`, `steps` | Initial and accepted half squared residual norms, and step caps accepted after backtracking |
+| `iterations`, `trials`, `stop` | Update limit, number of line search predictions and termination reason |
+| `min_speed`, `max_speed`, `max_step` | Speed box and initial relative perturbation cap |
+| `threads`, `storage`, `interval`, `memory_bytes` | Requested execution options |
+
+Validation checks the speed box, fixed cells, field consistency, trace
+shapes, monotone decrease and the final unit-weight loss. Strict validation
+also checks the current field schema, provenance, execution settings and
+FP64 array types. Neither check requires a new simulation or ground truth.
 
 ## Reconstruction JSON
 
