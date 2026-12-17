@@ -7,13 +7,16 @@ from importlib.util import find_spec
 
 import numpy as np
 
-from ..exceptions import ValidationError
+from ..exceptions import ValidationError, WaveSleuthError
 from .contract import ForwardBackend, ForwardConfig, ForwardOutput
 from .devito import DevitoBackend
-from .native import NativeBackend, native_module, require_native_forward
+from .native import NativeBackend, OpenMPBackend, OptimizedBackend, native_module, require_native_forward
 
 DEFAULT_BACKEND = "devito"
-FORWARD_BACKENDS = {"devito": DevitoBackend, "native": NativeBackend}
+FORWARD_BACKENDS = {
+    "devito": DevitoBackend, "native": NativeBackend,
+    "optimized": OptimizedBackend, "openmp": OpenMPBackend,
+}
 
 
 def require_forward_backend(name: str) -> None:
@@ -22,8 +25,8 @@ def require_forward_backend(name: str) -> None:
         raise ValidationError(
             f"Unknown forward backend {name!r}. Choose from {', '.join(FORWARD_BACKENDS)}."
         )
-    if FORWARD_BACKENDS[name] is NativeBackend:
-        require_native_forward()
+    if name in {"native", "optimized", "openmp"}:
+        require_native_forward(name)
 
 
 def create_forward_backend(name: str, config: ForwardConfig, *, quiet: bool) -> ForwardBackend:
@@ -33,14 +36,27 @@ def create_forward_backend(name: str, config: ForwardConfig, *, quiet: bool) -> 
 
 def backend_capabilities() -> dict[str, dict]:
     """Describe supported operations and module discovery without loading a JIT."""
-    return {
+    capabilities = {
         name: {"operations": operations, "module_found": find_spec(module) is not None}
         for name, module, operations in (
             ("devito", "devito", ["forward"]),
             ("numpy", "numpy", ["squared_slowness"]),
             ("native", "wavesleuth_native", ["squared_slowness", "forward"]),
+            ("optimized", "wavesleuth_native", ["forward"]),
+            ("openmp", "wavesleuth_native", ["forward"]),
         )
     }
+    compiled = ()
+    if capabilities["native"]["module_found"]:
+        try:
+            module = native_module()
+            if hasattr(module, "Forward32"):
+                compiled = getattr(module, "forward_backends", ("native",))
+        except WaveSleuthError:
+            pass
+    for name in ("native", "optimized", "openmp"):
+        capabilities[name]["forward_compiled"] = name in compiled
+    return capabilities
 
 
 def summarize_backends(names: Iterable[str]) -> str:

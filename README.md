@@ -11,10 +11,10 @@ there, and inspect why the reconstruction worked or failed.
 
 **Status:** v1.0.0 is the first stable release. The package, fresh artifact schema, canonical challenge suite, blind challenge flow, active sensing flow, and release tooling are versioned together.
 
-Development toward v2 includes a [serial C++20 acoustic solver](docs/phase1/README.md)
-with a standalone executable and an optional Python binding. Devito
-remains the default reference. Use `--backend native` to run simulations
-and inversions through C++.
+Development toward v2 includes a [serial C++20 acoustic reference](docs/phase1/README.md)
+and [optimised serial and OpenMP solvers](docs/phase2/README.md).
+Devito remains the default. Select `--backend native`, `--backend optimized`
+or `--backend openmp` to run simulations and inversions in C++.
 
 ## What it is
 
@@ -98,7 +98,11 @@ wavesleuth-devito demo --backend native --out-dir runs/native-demo --quiet
 ```
 
 See the [standalone C++ instructions](docs/phase1/README.md#standalone-c)
-to run without a Python installation.
+to run without a Python installation. The build above also supports
+`--backend optimized`. For shared memory, add `-DWAVESLEUTH_ENABLE_OPENMP=ON`
+to the CMake configuration and rebuild. Start with a small team such as
+`OMP_NUM_THREADS=4`. [Measured scaling](docs/phase2/scaling.md) varies
+with grid size, CPU placement and the runtime's wait policy.
 
 ## Fastest useful start
 
@@ -342,6 +346,7 @@ reports, and checksums.
 - [Phase 0 numerical baseline, profiles and architecture decision](docs/phase0/README.md)
 - [Phase 0.5 architectural reconstruction and native engine foundations](docs/phase0.5/README.md)
 - [Phase 1 serial acoustics, numerical verification and benchmarks](docs/phase1/README.md)
+- [Phase 2 CPU kernels, OpenMP and measured scaling](docs/phase2/README.md)
 - [`docs/POST_V1_ROADMAP.md`](docs/POST_V1_ROADMAP.md)
 - [`docs/V1_RELEASE_NOTES.md`](docs/V1_RELEASE_NOTES.md)
 

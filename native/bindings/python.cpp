@@ -70,7 +70,7 @@ std::vector<Point> points(const Coordinates& coords) {
 
 template<class Real>
 struct BoundSolver {
-    explicit BoundSolver(ForwardConfig config) : solver(std::move(config)) {}
+    BoundSolver(ForwardConfig config, Execution execution) : solver(std::move(config), execution) {}
 
     ForwardSolver<Real> solver;
     std::mutex workspace;
@@ -110,7 +110,12 @@ void bind_solver(py::module_& module, const char* name) {
                          double dt, std::size_t nt, int space_order, double frequency,
                          const Coordinates& sources, const Coordinates& receivers,
                          const std::string& shot_mode, const std::string& boundary,
-                         std::size_t sponge_width, double sponge_strength, bool save_wavefield) {
+                         std::size_t sponge_width, double sponge_strength, bool save_wavefield,
+                         const std::string& execution) {
+            Execution path = Execution::reference;
+            if (execution == "optimized") path = Execution::optimized;
+            else if (execution == "openmp") path = Execution::openmp;
+            else if (execution != "native") throw py::value_error("Invalid execution mode");
             Boundary edges = Boundary::zero_exterior;
             if (boundary == "sponge") edges = Boundary::sponge;
             else if (boundary == "dirichlet") edges = Boundary::dirichlet;
@@ -121,11 +126,12 @@ void bind_solver(py::module_& module, const char* name) {
             const Grid2D grid{{shape[0], shape[1]}, extent[0], extent[1]};
             const Scheme scheme{grid, dt, space_order, edges, sponge_width, sponge_strength};
             return std::make_unique<Binding>(ForwardConfig{
-                scheme, nt, frequency, {points(sources), points(receivers), mode}, save_wavefield});
+                scheme, nt, frequency, {points(sources), points(receivers), mode}, save_wavefield}, path);
         }), py::kw_only(), py::arg("shape"), py::arg("extent"), py::arg("dt"), py::arg("nt"),
             py::arg("space_order"), py::arg("frequency"), py::arg("sources"), py::arg("receivers"),
             py::arg("shot_mode") = "simultaneous", py::arg("boundary") = "none",
-            py::arg("sponge_width") = 0, py::arg("sponge_strength") = 0., py::arg("save_wavefield") = false)
+            py::arg("sponge_width") = 0, py::arg("sponge_strength") = 0., py::arg("save_wavefield") = false,
+            py::arg("execution") = "native")
         .def("propagate", &Binding::propagate, py::arg("velocity").noconvert(),
              "Borrow an aligned C-order field. Return traces, final field and snapshots.")
         .def_property_readonly("last_run_ns", [](const Binding& b) { return b.last_run_ns.load(); },
@@ -135,8 +141,13 @@ void bind_solver(py::module_& module, const char* name) {
 }  // namespace
 
 PYBIND11_MODULE(wavesleuth_native, module) {
-    module.doc() = "WaveSleuth serial CPU operations";
+    module.doc() = "WaveSleuth CPU operations";
     module.attr("backend") = "native";
+#ifdef _OPENMP
+    module.attr("forward_backends") = py::make_tuple("native", "optimized", "openmp");
+#else
+    module.attr("forward_backends") = py::make_tuple("native", "optimized");
+#endif
     module.def("squared_slowness", &material, py::arg("velocity").noconvert(),
                "Return a new squared slowness field from a borrowed float32 (nx, nz) array.");
     bind_solver<float>(module, "Forward32");

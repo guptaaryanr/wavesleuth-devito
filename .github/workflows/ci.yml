@@ -25,6 +25,9 @@ jobs:
 
   native:
     runs-on: ubuntu-latest
+    env:
+      OMP_NUM_THREADS: "2"
+      OMP_DYNAMIC: "FALSE"
     steps:
       - uses: actions/checkout@v4
       - name: Build and test standalone C++ with ASan and UBSan
@@ -50,11 +53,17 @@ jobs:
       - name: Import and test the native extension
         run: |
           export PYTHONPATH="$PWD/build/release/native"
-          python -c 'import wavesleuth_native; print(wavesleuth_native.__file__)'
+          python -c 'import wavesleuth_native as w; assert "openmp" in w.forward_backends'
           python -m pytest -q -m native
           python examples/material.py > build/material-python.txt
           build/release/native/wavesleuth_demo | grep -v '^openmp' > build/material-cpp.txt
           diff -u build/material-cpp.txt build/material-python.txt
+      - name: Exercise dynamic and cyclic OpenMP schedules
+        run: |
+          cmake -S . -B build/schedules -DCMAKE_BUILD_TYPE=Release \
+            -DWAVESLEUTH_ENABLE_OPENMP=ON -DWAVESLEUTH_RUNTIME_SCHEDULE=ON
+          cmake --build build/schedules --target wavesleuth_cpu --parallel 2
+          ctest --test-dir build/schedules -R '^wavesleuth_cpu$' --output-on-failure --no-tests=error
 
   reference:
     runs-on: ubuntu-latest
