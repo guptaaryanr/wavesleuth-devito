@@ -86,8 +86,8 @@ def doctor_report(*, try_devito: bool = False) -> dict[str, Any]:
         "backends": backend_capabilities(),
         "devito_import": devito_import,
         "notes": [
-            "Devito is only required for simulation/inversion commands.",
-            "doctor does not run a numerical simulation unless --try-devito is requested.",
+            "Simulation and inversion use Devito by default. The native backend requires wavesleuth_native.",
+            "The --try-devito option checks the import. Use self-test --try-devito for a tiny simulation.",
         ],
     }
 

@@ -132,15 +132,18 @@ def test_backend_must_obey_output_contract(world, registered):
 def test_operation_discovery_and_no_fallback(world, monkeypatch, tmp_path):
     capabilities = doctor_report()["backends"]
     assert capabilities["devito"]["operations"] == ["forward"]
-    assert capabilities["native"]["operations"] == ["squared_slowness"]
+    assert capabilities["native"]["operations"] == ["squared_slowness", "forward"]
     assert capabilities["numpy"]["module_found"]
     preserved = tmp_path / "challenge_summary.json"
     preserved.write_text("preserve me")
-    with pytest.raises(ValidationError, match="native"):
-        run_challenge("circle-easy", out_dir=tmp_path, backend="native")
+    with pytest.raises(ValidationError, match="cuda"):
+        run_challenge("circle-easy", out_dir=tmp_path, backend="cuda")
     assert preserved.read_text() == "preserve me"
     monkeypatch.setitem(sys.modules, "devito", None)
     monkeypatch.setitem(sys.modules, "wavesleuth_native", None)
+    with pytest.raises(WaveSleuthError, match="WAVESLEUTH_BUILD_PYTHON"):
+        run_challenge("circle-easy", out_dir=tmp_path, backend="native")
+    assert preserved.read_text() == "preserve me"
     with pytest.raises(DevitoUnavailableError):
         simulate_world(world)
     with pytest.raises(WaveSleuthError, match="WAVESLEUTH_BUILD_PYTHON"):

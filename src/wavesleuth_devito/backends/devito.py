@@ -16,8 +16,9 @@ def _import_devito() -> dict[str, Any]:
         from devito import Eq, Function, Grid, Operator, SparseTimeFunction, TimeFunction, configuration, solve
     except Exception as exc:
         raise DevitoUnavailableError(
-            "Devito is required for simulation and inversion. Install it with: "
-            "python -m pip install -e '.[devito]' or python -m pip install devito"
+            "The Devito backend could not be imported. Install it with "
+            "python -m pip install -e '.[devito]' or select --backend native "
+            "if you built the C++ extension."
         ) from exc
     return {
         "Eq": Eq,

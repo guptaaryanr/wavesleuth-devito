@@ -1,0 +1,381 @@
+{
+  "forward": {
+    "circle-easy": {
+      "double_vs_dense": {
+        "absolute_l2": 1.3853551321053265e-18,
+        "relative_l2": 7.214656890142094e-15,
+        "max_absolute": 7.453889935837843e-20,
+        "scaled_peak": 2.872471739870885e-15
+      },
+      "double_final_vs_dense": {
+        "absolute_l2": 1.4142239557338283e-18,
+        "relative_l2": 1.3751504137156723e-14,
+        "max_absolute": 1.0926725019580474e-19,
+        "scaled_peak": 1.0369055558473179e-14
+      },
+      "double_frames_vs_dense": {
+        "absolute_l2": 2.7468261521853667e-18,
+        "relative_l2": 6.615266626571706e-15,
+        "max_absolute": 1.0587911840678754e-19,
+        "scaled_peak": 1.3816554459496024e-15
+      },
+      "native_vs_dense": {
+        "absolute_l2": 3.28694438895623e-10,
+        "relative_l2": 1.7117759507093669e-06,
+        "max_absolute": 4.1031387343375874e-11,
+        "scaled_peak": 1.5812079545858637e-06
+      },
+      "devito_vs_dense": {
+        "absolute_l2": 3.18922359499614e-09,
+        "relative_l2": 1.6608848843599825e-05,
+        "max_absolute": 2.3806866823756707e-10,
+        "scaled_peak": 9.174344235661728e-06
+      },
+      "receiver_traces": {
+        "absolute_l2": 3.1796779815371874e-09,
+        "relative_l2": 1.6559176718276374e-05,
+        "max_absolute": 2.3658230929868296e-10,
+        "scaled_peak": 9.117051376961172e-06
+      },
+      "final_wavefield": {
+        "absolute_l2": 3.2519667996463676e-09,
+        "relative_l2": 3.162126563310665e-05,
+        "max_absolute": 2.9967850423417985e-10,
+        "scaled_peak": 2.8438389563234523e-05
+      },
+      "snapshots": {
+        "absolute_l2": 6.357312376543746e-09,
+        "relative_l2": 1.5310524557278366e-05,
+        "max_absolute": 2.9814373192493804e-10,
+        "scaled_peak": 3.890583229804179e-06
+      },
+      "native_after_devito_vs_before": {
+        "absolute_l2": 7.505013896725555e-11,
+        "relative_l2": 3.908463462263088e-07,
+        "max_absolute": 7.815970093361102e-12,
+        "scaled_peak": 3.0120071414785343e-07
+      }
+    },
+    "ellipse-easy": {
+      "double_vs_dense": {
+        "absolute_l2": 1.4302107693334819e-18,
+        "relative_l2": 7.395472105958154e-15,
+        "max_absolute": 9.486769009248164e-20,
+        "scaled_peak": 3.655873123472036e-15
+      },
+      "double_final_vs_dense": {
+        "absolute_l2": 1.3132128164510527e-18,
+        "relative_l2": 1.2721053717933594e-14,
+        "max_absolute": 9.613823951336309e-20,
+        "scaled_peak": 1.0078320365899049e-14
+      },
+      "double_frames_vs_dense": {
+        "absolute_l2": 2.571295434381212e-18,
+        "relative_l2": 6.166725730972564e-15,
+        "max_absolute": 9.846758011831241e-20,
+        "scaled_peak": 1.2849395647331303e-15
+      },
+      "native_vs_dense": {
+        "absolute_l2": 3.0115792847906136e-10,
+        "relative_l2": 1.5572565298141188e-06,
+        "max_absolute": 4.1031387343375874e-11,
+        "scaled_peak": 1.5812079545858637e-06
+      },
+      "devito_vs_dense": {
+        "absolute_l2": 3.267809544829556e-09,
+        "relative_l2": 1.689750549678303e-05,
+        "max_absolute": 2.5273843144819425e-10,
+        "scaled_peak": 9.739666243577688e-06
+      },
+      "receiver_traces": {
+        "absolute_l2": 3.254635726105425e-09,
+        "relative_l2": 1.6829424306266454e-05,
+        "max_absolute": 2.497699824743904e-10,
+        "scaled_peak": 9.625257916923147e-06
+      },
+      "final_wavefield": {
+        "absolute_l2": 3.211388101115274e-09,
+        "relative_l2": 3.1108719949108354e-05,
+        "max_absolute": 3.261675374233164e-10,
+        "scaled_peak": 3.4192642488051206e-05
+      },
+      "snapshots": {
+        "absolute_l2": 6.279546720249047e-09,
+        "relative_l2": 1.5060220930922547e-05,
+        "max_absolute": 3.1468516681343317e-10,
+        "scaled_peak": 4.106438154849457e-06
+      },
+      "native_after_devito_vs_before": {
+        "absolute_l2": 7.051820421238993e-11,
+        "relative_l2": 3.6464234447672104e-07,
+        "max_absolute": 8.469669410260394e-12,
+        "scaled_peak": 3.263920689278166e-07
+      }
+    },
+    "mask-cell-easy": {
+      "double_vs_dense": {
+        "absolute_l2": 1.5505258493767245e-18,
+        "relative_l2": 8.050270999589685e-15,
+        "max_absolute": 1.0471444810431288e-19,
+        "scaled_peak": 5.661371044538457e-15
+      },
+      "double_final_vs_dense": {
+        "absolute_l2": 1.7360766322577996e-18,
+        "relative_l2": 1.0978491714405846e-14,
+        "max_absolute": 1.3721933745519665e-19,
+        "scaled_peak": 1.0272636407494285e-14
+      },
+      "double_frames_vs_dense": {
+        "absolute_l2": 3.613008654255468e-18,
+        "relative_l2": 7.118043119600326e-15,
+        "max_absolute": 1.5405411728187587e-19,
+        "scaled_peak": 4.581435972463354e-15
+      },
+      "native_vs_dense": {
+        "absolute_l2": 2.7991561853789285e-10,
+        "relative_l2": 1.453311202230921e-06,
+        "max_absolute": 1.843194069832269e-11,
+        "scaled_peak": 9.965201292966197e-07
+      },
+      "devito_vs_dense": {
+        "absolute_l2": 4.302261900120505e-09,
+        "relative_l2": 2.2337179493719455e-05,
+        "max_absolute": 2.6606744264233403e-10,
+        "scaled_peak": 1.4384896668406032e-05
+      },
+      "receiver_traces": {
+        "absolute_l2": 4.30860200516123e-09,
+        "relative_l2": 2.237013650192602e-05,
+        "max_absolute": 2.657998265931383e-10,
+        "scaled_peak": 1.4370393728313502e-05
+      },
+      "final_wavefield": {
+        "absolute_l2": 4.868291628769054e-09,
+        "relative_l2": 3.078590221346114e-05,
+        "max_absolute": 3.537934389896691e-10,
+        "scaled_peak": 2.6486124625080265e-05
+      },
+      "snapshots": {
+        "absolute_l2": 9.685075722946916e-09,
+        "relative_l2": 1.9080739278859403e-05,
+        "max_absolute": 3.700506567838602e-10,
+        "scaled_peak": 1.1004969564964995e-05
+      },
+      "native_after_devito_vs_before": {
+        "absolute_l2": 8.857794286805877e-11,
+        "relative_l2": 4.598931715138037e-07,
+        "max_absolute": 1.2732925824820995e-11,
+        "scaled_peak": 6.884034178256115e-07
+      }
+    },
+    "circle-limited-angle": {
+      "double_vs_dense": {
+        "absolute_l2": 4.1518260916408593e-19,
+        "relative_l2": 1.682605882745243e-14,
+        "max_absolute": 7.083313021414087e-20,
+        "scaled_peak": 2.2710534042511068e-14
+      },
+      "double_final_vs_dense": {
+        "absolute_l2": 1.37626442553029e-18,
+        "relative_l2": 1.3327554220064748e-14,
+        "max_absolute": 1.257843926672636e-19,
+        "scaled_peak": 1.1842690273367936e-14
+      },
+      "double_frames_vs_dense": {
+        "absolute_l2": 3.074258592841918e-18,
+        "relative_l2": 7.426529545500247e-15,
+        "max_absolute": 1.5246593050577406e-19,
+        "scaled_peak": 1.859890451494255e-15
+      },
+      "native_vs_dense": {
+        "absolute_l2": 1.8737854426870962e-11,
+        "relative_l2": 7.593869153661156e-07,
+        "max_absolute": 2.3013963586739268e-12,
+        "scaled_peak": 7.378742149466811e-07
+      },
+      "devito_vs_dense": {
+        "absolute_l2": 1.4187954470243008e-09,
+        "relative_l2": 5.749936324119423e-05,
+        "max_absolute": 2.50436100561246e-10,
+        "scaled_peak": 8.029487854165823e-05
+      },
+      "receiver_traces": {
+        "absolute_l2": 1.4298180718007782e-09,
+        "relative_l2": 5.7948710324032986e-05,
+        "max_absolute": 2.497699824743904e-10,
+        "scaled_peak": 8.008580334717408e-05
+      },
+      "final_wavefield": {
+        "absolute_l2": 3.4179051880377536e-09,
+        "relative_l2": 3.309864398056819e-05,
+        "max_absolute": 3.3799096854636446e-10,
+        "scaled_peak": 3.1822215532884e-05
+      },
+      "snapshots": {
+        "absolute_l2": 6.577790050204626e-09,
+        "relative_l2": 1.589007301395223e-05,
+        "max_absolute": 3.135056658720714e-10,
+        "scaled_peak": 3.824367468041601e-06
+      },
+      "native_after_devito_vs_before": {
+        "absolute_l2": 1.814622697307162e-11,
+        "relative_l2": 7.354096217185015e-07,
+        "max_absolute": 3.751665644813329e-12,
+        "scaled_peak": 1.202859266413725e-06
+      }
+    },
+    "homogeneous-simultaneous": {
+      "double_vs_dense": {
+        "absolute_l2": 1.0420758807709476e-18,
+        "relative_l2": 8.56605364134679e-16,
+        "max_absolute": 2.39710324072967e-19,
+        "scaled_peak": 6.034808401720179e-16
+      },
+      "double_final_vs_dense": {
+        "absolute_l2": 1.198651973047676e-18,
+        "relative_l2": 2.116808534348906e-15,
+        "max_absolute": 2.981555974335137e-19,
+        "scaled_peak": 2.0312067106244847e-15
+      },
+      "double_frames_vs_dense": {
+        "absolute_l2": 3.160398382791009e-18,
+        "relative_l2": 1.3869650204313314e-15,
+        "max_absolute": 7.589415207398531e-19,
+        "scaled_peak": 1.7769434566642817e-15
+      },
+      "native_vs_dense": {
+        "absolute_l2": 6.556900080608592e-10,
+        "relative_l2": 5.389891355118118e-07,
+        "max_absolute": 1.898510738199198e-10,
+        "scaled_peak": 4.779580770227061e-07
+      },
+      "devito_vs_dense": {
+        "absolute_l2": 4.2265968201265294e-09,
+        "relative_l2": 3.4743396090085384e-06,
+        "max_absolute": 8.752247247342852e-10,
+        "scaled_peak": 2.203415118913247e-06
+      },
+      "receiver_traces": {
+        "absolute_l2": 4.090229839801709e-09,
+        "relative_l2": 3.3622432843909663e-06,
+        "max_absolute": 8.762981451582164e-10,
+        "scaled_peak": 2.206117187597556e-06
+      },
+      "final_wavefield": {
+        "absolute_l2": 6.3423091892225835e-09,
+        "relative_l2": 1.1200439190915236e-05,
+        "max_absolute": 1.8335413187742233e-09,
+        "scaled_peak": 1.2491077541199047e-05
+      },
+      "snapshots": {
+        "absolute_l2": 1.3911063838203747e-08,
+        "relative_l2": 6.104973155304932e-06,
+        "max_absolute": 2.000888343900442e-09,
+        "scaled_peak": 4.6847703742969315e-06
+      },
+      "native_after_devito_vs_before": {
+        "absolute_l2": 0.0,
+        "relative_l2": 0.0,
+        "max_absolute": 0.0,
+        "scaled_peak": 0.0
+      }
+    },
+    "homogeneous-single": {
+      "double_vs_dense": {
+        "absolute_l2": 1.4179597269035458e-18,
+        "relative_l2": 1.127136864311391e-15,
+        "max_absolute": 3.7947076036992655e-19,
+        "scaled_peak": 8.5475372774219e-16
+      },
+      "double_final_vs_dense": {
+        "absolute_l2": 1.5780307820953668e-18,
+        "relative_l2": 2.108800673400898e-15,
+        "max_absolute": 4.2012834183813297e-19,
+        "scaled_peak": 1.9588123645842123e-15
+      },
+      "double_frames_vs_dense": {
+        "absolute_l2": 3.4587874122340185e-18,
+        "relative_l2": 1.5867525403528996e-15,
+        "max_absolute": 5.149960319306146e-19,
+        "scaled_peak": 1.267059908203734e-15
+      },
+      "native_vs_dense": {
+        "absolute_l2": 8.886105230732622e-10,
+        "relative_l2": 7.063569293029948e-07,
+        "max_absolute": 2.952910208562677e-10,
+        "scaled_peak": 6.651397873175755e-07
+      },
+      "devito_vs_dense": {
+        "absolute_l2": 4.693655585821794e-09,
+        "relative_l2": 3.73098906744951e-06,
+        "max_absolute": 1.0242713084662385e-09,
+        "scaled_peak": 2.3071598936302978e-06
+      },
+      "receiver_traces": {
+        "absolute_l2": 4.490677626405749e-09,
+        "relative_l2": 3.5696398409958666e-06,
+        "max_absolute": 1.03273123386316e-09,
+        "scaled_peak": 2.3262155082193203e-06
+      },
+      "final_wavefield": {
+        "absolute_l2": 8.534617050714037e-09,
+        "relative_l2": 1.1405203246370445e-05,
+        "max_absolute": 2.5247572921216488e-09,
+        "scaled_peak": 1.1771441677410621e-05
+      },
+      "snapshots": {
+        "absolute_l2": 1.5639700699968156e-08,
+        "relative_l2": 7.174854726984005e-06,
+        "max_absolute": 2.5029294192790985e-09,
+        "scaled_peak": 6.158028554636985e-06
+      },
+      "native_after_devito_vs_before": {
+        "absolute_l2": 0.0,
+        "relative_l2": 0.0,
+        "max_absolute": 0.0,
+        "scaled_peak": 0.0
+      }
+    }
+  },
+  "gradual_underflow": {
+    "before_devito": true,
+    "after_devito": false
+  },
+  "reconstruction": {
+    "circle-easy": {
+      "mismatch_delta": -5.737067720057443e-06,
+      "score": 71.96155590854295,
+      "inversion_runs": 50
+    },
+    "ellipse-easy": {
+      "mismatch_delta": -7.950126991507211e-06,
+      "score": 70.6324998648192,
+      "inversion_runs": 50
+    },
+    "circle-radius-velocity-staged": {
+      "mismatch_delta": -2.8961884253608794e-06,
+      "score": 69.62732101789997,
+      "inversion_runs": 200
+    },
+    "mask-cell-easy": {
+      "mismatch_delta": 0.0,
+      "score": 82.57,
+      "inversion_runs": 171
+    },
+    "circle-noisy": {
+      "mismatch_delta": -6.0624736666348156e-06,
+      "score": 71.96155590854295,
+      "inversion_runs": 50
+    },
+    "circle-limited-angle": {
+      "mismatch_delta": 1.351142208706746e-08,
+      "score": 66.95857546505313,
+      "inversion_runs": 50
+    },
+    "circle-radius-velocity": {
+      "mismatch_delta": -6.855254253368415e-06,
+      "score": -23.463201042295882,
+      "inversion_runs": 226
+    }
+  }
+}

@@ -7,12 +7,13 @@ from importlib.util import find_spec
 
 import numpy as np
 
-from ..exceptions import ValidationError, WaveSleuthError
+from ..exceptions import ValidationError
 from .contract import ForwardBackend, ForwardConfig, ForwardOutput
 from .devito import DevitoBackend
+from .native import NativeBackend, native_module, require_native_forward
 
 DEFAULT_BACKEND = "devito"
-FORWARD_BACKENDS = {"devito": DevitoBackend}
+FORWARD_BACKENDS = {"devito": DevitoBackend, "native": NativeBackend}
 
 
 def require_forward_backend(name: str) -> None:
@@ -21,6 +22,8 @@ def require_forward_backend(name: str) -> None:
         raise ValidationError(
             f"Unknown forward backend {name!r}. Choose from {', '.join(FORWARD_BACKENDS)}."
         )
+    if FORWARD_BACKENDS[name] is NativeBackend:
+        require_native_forward()
 
 
 def create_forward_backend(name: str, config: ForwardConfig, *, quiet: bool) -> ForwardBackend:
@@ -35,7 +38,7 @@ def backend_capabilities() -> dict[str, dict]:
         for name, module, operations in (
             ("devito", "devito", ["forward"]),
             ("numpy", "numpy", ["squared_slowness"]),
-            ("native", "wavesleuth_native", ["squared_slowness"]),
+            ("native", "wavesleuth_native", ["squared_slowness", "forward"]),
         )
     }
 
@@ -51,13 +54,7 @@ def summarize_backends(names: Iterable[str]) -> str:
 def squared_slowness(velocity: np.ndarray, *, backend: str = "numpy") -> np.ndarray:
     """Compute 1/(v*v) on a borrowed native-endian C-order float32 field."""
     if backend == "native":
-        try:
-            import wavesleuth_native
-        except ImportError as exc:
-            raise WaveSleuthError(
-                "Build wavesleuth_native with WAVESLEUTH_BUILD_PYTHON=ON and add it to PYTHONPATH."
-            ) from exc
-        return wavesleuth_native.squared_slowness(velocity)
+        return native_module().squared_slowness(velocity)
     if backend != "numpy":
         raise ValidationError(f"Unknown squared slowness backend {backend!r}. Choose numpy or native.")
     if not isinstance(velocity, np.ndarray):

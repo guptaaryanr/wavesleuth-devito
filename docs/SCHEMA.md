@@ -26,6 +26,10 @@ summaries and active rounds keep both. Aggregates report `mixed` if the
 individual identities differ. Missing provenance in historical files reads
 as `unknown`. Loading an observation never selects a solver.
 
+Phase 1 uses `devito` and `native` as backend identities. The playground
+keeps its float32 arrays for both. Native float64 fields are available in
+the standalone library and through the direct `Forward64` binding.
+
 ## Core artifacts
 
 ### World JSON

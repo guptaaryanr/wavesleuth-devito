@@ -46,7 +46,9 @@ def coordinate_mesh(world: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     return np.meshgrid(x, z, indexing="ij")
 
 
-def points_to_array(points: Iterable[dict[str, Any]], *, label: str = "points") -> np.ndarray:
+def points_to_array(
+    points: Iterable[dict[str, Any]], *, label: str = "points", dtype: type = np.float32
+) -> np.ndarray:
     """Convert dictionaries with `x` and `z` fields into an `(n, 2)` float array."""
     rows: list[tuple[float, float]] = []
     for idx, point in enumerate(points):
@@ -58,17 +60,17 @@ def points_to_array(points: Iterable[dict[str, Any]], *, label: str = "points") 
         rows.append((x, z))
     if not rows:
         raise ValidationError(f"At least one {label} entry is required.")
-    return np.asarray(rows, dtype=np.float32)
+    return np.asarray(rows, dtype=dtype)
 
 
-def source_coordinates(world: dict[str, Any]) -> np.ndarray:
+def source_coordinates(world: dict[str, Any], *, dtype: type = np.float32) -> np.ndarray:
     """Return source coordinates as an `(n_sources, 2)` array."""
-    return points_to_array(world["acquisition"].get("sources", []), label="sources")
+    return points_to_array(world["acquisition"].get("sources", []), label="sources", dtype=dtype)
 
 
-def receiver_coordinates(world: dict[str, Any]) -> np.ndarray:
+def receiver_coordinates(world: dict[str, Any], *, dtype: type = np.float32) -> np.ndarray:
     """Return receiver coordinates as an `(n_receivers, 2)` array."""
-    return points_to_array(world["acquisition"].get("receivers", []), label="receivers")
+    return points_to_array(world["acquisition"].get("receivers", []), label="receivers", dtype=dtype)
 
 
 def check_points_inside_domain(world: dict[str, Any], points: np.ndarray, *, label: str) -> None:

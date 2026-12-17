@@ -1,5 +1,8 @@
 # Phase 0.5 · Architectural reconstruction and native engine foundations
 
+This page records the Phase 0.5 interface. [Phase 1](../phase1/README.md)
+adds the native forward operation and extends the precision choices.
+
 WaveSleuth now separates the numerical operations from the playground
 so that future solvers can be compared with the [v1 baseline](../phase0/README.md)
 at a fixed computational cost. The [responsibility audit](responsibilities.md)
@@ -33,8 +36,8 @@ wavesleuth-devito demo --backend devito --quiet --out-dir runs/phase05-demo
 `--try-devito` additionally checks the import. The demo executes the operator.
 The Python keyword `backend=` and CLI `--backend` select the wave solver
 for simulation, inversion, acquisition comparisons, demos and challenges.
-The only wave implementation is `devito`. A request for `native` propagation
-fails explicitly. The independent material operation accepts `numpy`
+At Phase 0.5 only `devito` supported propagation. Phase 1 adds `native`
+as a solver choice. The independent material operation accepts `numpy`
 (default) or `native` via `wavesleuth_devito.backends.squared_slowness`.
 
 ## 0.5.1–0.5.4 · Responsibilities and library design

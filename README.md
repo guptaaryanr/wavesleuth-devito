@@ -11,11 +11,10 @@ there, and inspect why the reconstruction worked or failed.
 
 **Status:** v1.0.0 is the first stable release. The package, fresh artifact schema, canonical challenge suite, blind challenge flow, active sensing flow, and release tooling are versioned together.
 
-Development toward v2 starts with an optional [C++20 library and Python
-binding](docs/phase0.5/README.md). Both can convert a velocity field to
-squared slowness. Devito remains the default and only wave solver.
-The Python playground and its existing install commands work independently
-of the native build.
+Development toward v2 includes a [serial C++20 acoustic solver](docs/phase1/README.md)
+with a standalone executable and an optional Python binding. Devito
+remains the default reference. Use `--backend native` to run simulations
+and inversions through C++.
 
 ## What it is
 
@@ -40,7 +39,7 @@ of the native build.
 
 | Area | Stable capability |
 |---|---|
-| Forward model | Devito backed constant density 2D acoustic wave equation |
+| Forward model | Constant-density 2D acoustics with Devito or the new serial C++ backend |
 | Sources | Ricker pulse, simultaneous or sequential shots |
 | Boundaries | Reflective/default boundary or simple damping sponge, not full PML |
 | Acquisition | Single, crossfire, ring, top only, left-right, limited angle |
@@ -83,9 +82,23 @@ A lighter development install is available:
 python -m pip install -e ".[test]"
 ```
 
-World generation, JSON handling, scoring, validation, documentation checks, and
-non Devito tests still work. Simulation and inversion fail clearly when Devito
-is unavailable.
+World generation, JSON handling, scoring and validation work with the
+lighter installation. Simulation and inversion require the selected solver.
+For the native path on Linux, run the following in a Python environment
+with development headers, CMake 3.20+ and a C++20 compiler.
+
+```bash
+python -m pip install -e ".[bindings,test]"
+cmake -S . -B build/serial -DCMAKE_BUILD_TYPE=Release \
+  -DWAVESLEUTH_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(command -v python)"
+cmake --build build/serial --parallel 2
+ctest --test-dir build/serial --output-on-failure
+export PYTHONPATH="$PWD/build/serial/native${PYTHONPATH:+:$PYTHONPATH}"
+wavesleuth-devito demo --backend native --out-dir runs/native-demo --quiet
+```
+
+See the [standalone C++ instructions](docs/phase1/README.md#standalone-c)
+to run without a Python installation.
 
 ## Fastest useful start
 
@@ -175,7 +188,7 @@ Extra unknowns can reduce trace mismatch without improving geometry.
 ## Coarse mask workflow
 
 `mask-blocks` is the first non parametric baseline. It greedily adds coarse
-cells and verifies every candidate with Devito.
+cells and verifies every candidate with the selected wave solver.
 
 ```bash
 wavesleuth-devito generate-world \
@@ -328,8 +341,9 @@ reports, and checksums.
 - [`docs/V1_RELEASE_CHECKLIST.md`](docs/V1_RELEASE_CHECKLIST.md)
 - [Phase 0 numerical baseline, profiles and architecture decision](docs/phase0/README.md)
 - [Phase 0.5 architectural reconstruction and native engine foundations](docs/phase0.5/README.md)
+- [Phase 1 serial acoustics, numerical verification and benchmarks](docs/phase1/README.md)
 - [`docs/POST_V1_ROADMAP.md`](docs/POST_V1_ROADMAP.md)
-- [`CHANGELOG.md`](CHANGELOG.md)
+- [`docs/V1_RELEASE_NOTES.md`](docs/V1_RELEASE_NOTES.md)
 
 ## License
 

@@ -409,8 +409,9 @@ def validate_world(world: dict[str, Any]) -> None:
         raise ValidationError("acquisition.sources must be a list.")
     if not isinstance(acquisition.get("receivers"), list):
         raise ValidationError("acquisition.receivers must be a list.")
-    src = source_coordinates(world)
-    rec = receiver_coordinates(world)
+    # Compare physical coordinates before any storage rounding, including x=Lx.
+    src = source_coordinates(world, dtype=np.float64)
+    rec = receiver_coordinates(world, dtype=np.float64)
     check_points_inside_domain(world, src, label="sources")
     check_points_inside_domain(world, rec, label="receivers")
 

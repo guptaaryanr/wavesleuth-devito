@@ -39,12 +39,21 @@ class ForwardConfig:
         mode = sim.get("shot_mode", "simultaneous") if shot_mode is None else shot_mode
         if mode not in {"simultaneous", "sequential"}:
             raise ValidationError("shot_mode must be 'simultaneous' or 'sequential'.")
+        extent = grid_extent(world)
+
+        def positions(points: np.ndarray) -> tuple[tuple[float, float], ...]:
+            # Keep rounded v1 coordinates but pin an endpoint to its true extent.
+            # For example, float32(1.1) lies just outside a length of 1.1.
+            x_end, z_end = np.asarray(extent, dtype=np.float32)
+            return tuple((extent[0] if x == x_end else float(x),
+                          extent[1] if z == z_end else float(z)) for x, z in points)
+
         config = cls(
-            shape=grid_shape(world), extent=grid_extent(world),
+            shape=grid_shape(world), extent=extent,
             dt=float(sim["dt"]), nt=int(sim["nt"]), space_order=int(sim["space_order"]),
             frequency=float(sim["source_frequency"]),
-            sources=tuple((float(x), float(z)) for x, z in source_coordinates(world)),
-            receivers=tuple((float(x), float(z)) for x, z in receiver_coordinates(world)),
+            sources=positions(source_coordinates(world)),
+            receivers=positions(receiver_coordinates(world)),
             shot_mode=mode, boundary=sim.get("boundary", "none"),
             sponge_width=int(sim.get("sponge_width", 0)),
             sponge_strength=float(sim.get("sponge_strength", 0.0)),

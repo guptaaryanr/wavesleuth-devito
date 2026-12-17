@@ -63,7 +63,7 @@ def _parse_float_csv(text: str | None) -> list[float] | None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wavesleuth-devito",
-        description="Scientific Battleship with Devito acoustic waves.",
+        description="Scientific Battleship with acoustic waves.",
     )
     parser.add_argument("--version", action="version", version=f"{PROJECT_NAME} {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_generate.add_argument("--sponge-strength", type=float, default=None)
     p_generate.set_defaults(func=cmd_generate_world)
 
-    p_simulate = subparsers.add_parser("simulate", help="Run Devito acoustic simulation for a world.")
+    p_simulate = subparsers.add_parser("simulate", help="Run an acoustic simulation for a world.")
     p_simulate.add_argument("world", help="Input world JSON path.")
     p_simulate.add_argument("--out", required=True, help="Output run .npz path.")
     p_simulate.add_argument("--quiet", action="store_true", help="Reduce Devito logging.")
