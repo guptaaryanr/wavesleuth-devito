@@ -62,6 +62,15 @@ Contains method, target kind, candidates or selected cells, objective settings,
 best candidate, mismatch information, uncertainty summaries where available,
 and physical scoring when answer metadata is available.
 
+Opt-in [native circle populations](phase4/README.md) add a `workload`
+object. It records strategy, requested limits, effective capacity and
+workers, workspace bytes, submission counts, timings and transfer bytes.
+`requested` counts grid entries submitted before truncation. `evaluated`
+charges every scored entry against the budget, including `cache_hits`.
+`unique` counts new parameter keys. `simulations` counts the independent
+candidate gathers. The background is accounted for separately in
+`candidate_grid`. Challenge settings retain the requested options.
+
 ### Challenge manifest
 
 Contains public paths, blind state metadata, difficulty, schema, and secret

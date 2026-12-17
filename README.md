@@ -12,11 +12,18 @@ there, and inspect why the reconstruction worked or failed.
 **Status:** v1.0.0 is the first stable release. The package, fresh artifact schema, canonical challenge suite, blind challenge flow, active sensing flow, and release tooling are versioned together.
 
 Development toward v2 includes a [serial C++20 acoustic reference](docs/phase1/README.md),
-[optimised serial and OpenMP solvers](docs/phase2/README.md) and
-[native CUDA propagation](docs/phase3/README.md). Devito remains the default.
+[optimised serial and OpenMP solvers](docs/phase2/README.md),
+[native CUDA propagation](docs/phase3/README.md) and
+[batched circle inversion](docs/phase4/README.md). Devito remains the default.
 Select `--backend native`, `optimized`, `openmp`, `cuda-baseline` or `cuda`
 for simulations and inversions. Run `wavesleuth-devito doctor` to check
 which backends are built and whether a CUDA device is available.
+
+For example, with the CUDA extension built, run a complete search with
+`wavesleuth-devito challenge circle-easy --backend cuda --workload batched --out-dir runs/batched`.
+The two search levels share an observation, a background and a score cache.
+The [challenge comparison](docs/phase4/challenge.md) separates search time,
+report generation and the change in accuracy from extra refinements.
 
 ## What it is
 
@@ -349,6 +356,8 @@ reports, and checksums.
 - [Phase 0.5 architectural reconstruction and native engine foundations](docs/phase0.5/README.md)
 - [Phase 1 serial acoustics, numerical verification and benchmarks](docs/phase1/README.md)
 - [Phase 2 CPU kernels, OpenMP and measured scaling](docs/phase2/README.md)
+- [Phase 3 CUDA propagation and verification](docs/phase3/README.md)
+- [Phase 4 batched inversion and workload measurements](docs/phase4/README.md)
 - [`docs/POST_V1_ROADMAP.md`](docs/POST_V1_ROADMAP.md)
 - [`docs/V1_RELEASE_NOTES.md`](docs/V1_RELEASE_NOTES.md)
 
