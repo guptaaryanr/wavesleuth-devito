@@ -1,4 +1,4 @@
-"""Adapters for the optional standalone CPU acoustic engine."""
+"""Adapters for the optional native acoustic engines."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def native_module() -> ModuleType:
         import wavesleuth_native
     except ImportError as exc:
         raise WaveSleuthError(
-            "Build wavesleuth_native with WAVESLEUTH_BUILD_PYTHON=ON and add it to PYTHONPATH."
+            f"Build wavesleuth_native with WAVESLEUTH_BUILD_PYTHON=ON and add it to PYTHONPATH. {exc}"
         ) from exc
     return wavesleuth_native
 
@@ -27,7 +27,13 @@ def require_native_forward(name: str = "native") -> ModuleType:
         raise WaveSleuthError("Rebuild wavesleuth_native to enable acoustic propagation.")
     if name not in getattr(module, "forward_backends", ("native",)):
         option = " with WAVESLEUTH_ENABLE_OPENMP=ON" if name == "openmp" else ""
+        if name in {"cuda", "cuda-baseline"}:
+            option = " with WAVESLEUTH_ENABLE_CUDA=ON"
         raise WaveSleuthError(f"Rebuild wavesleuth_native{option} to enable {name} propagation.")
+    if name in {"cuda", "cuda-baseline"}:
+        device = module.cuda_status()
+        if not device["available"]:
+            raise WaveSleuthError(f"Cannot run {name}. {device['description']}")
     return module
 
 
@@ -45,12 +51,16 @@ class NativeBackend:
             self.solver = module.Forward32(**options)
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValidationError(f"Invalid native configuration. {exc}") from exc
+        except RuntimeError as exc:
+            raise WaveSleuthError(f"Cannot initialise {self.name}. {exc}") from exc
 
     def propagate(self, velocity: np.ndarray) -> ForwardOutput:
         try:
             return ForwardOutput(*self.solver.propagate(velocity))
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValidationError(f"Native propagation failed. {exc}") from exc
+        except RuntimeError as exc:
+            raise WaveSleuthError(f"{self.name} propagation failed. {exc}") from exc
 
 
 class OptimizedBackend(NativeBackend):
@@ -59,3 +69,11 @@ class OptimizedBackend(NativeBackend):
 
 class OpenMPBackend(NativeBackend):
     name = "openmp"
+
+
+class CudaBaselineBackend(NativeBackend):
+    name = "cuda-baseline"
+
+
+class CudaBackend(NativeBackend):
+    name = "cuda"

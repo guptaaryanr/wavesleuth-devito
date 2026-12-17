@@ -4,6 +4,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -115,6 +116,8 @@ void bind_solver(py::module_& module, const char* name) {
             Execution path = Execution::reference;
             if (execution == "optimized") path = Execution::optimized;
             else if (execution == "openmp") path = Execution::openmp;
+            else if (execution == "cuda-baseline") path = Execution::cuda_baseline;
+            else if (execution == "cuda") path = Execution::cuda;
             else if (execution != "native") throw py::value_error("Invalid execution mode");
             Boundary edges = Boundary::zero_exterior;
             if (boundary == "sponge") edges = Boundary::sponge;
@@ -141,13 +144,26 @@ void bind_solver(py::module_& module, const char* name) {
 }  // namespace
 
 PYBIND11_MODULE(wavesleuth_native, module) {
-    module.doc() = "WaveSleuth CPU operations";
+    module.doc() = "WaveSleuth native operations";
     module.attr("backend") = "native";
+    py::list backends;
+    backends.append("native");
+    backends.append("optimized");
 #ifdef _OPENMP
-    module.attr("forward_backends") = py::make_tuple("native", "optimized", "openmp");
-#else
-    module.attr("forward_backends") = py::make_tuple("native", "optimized");
+    backends.append("openmp");
 #endif
+    if (wavesleuth::cuda_compiled()) {
+        backends.append("cuda-baseline");
+        backends.append("cuda");
+    }
+    module.attr("forward_backends") = py::tuple(backends);
+    module.def("cuda_status", [] {
+        const auto info = wavesleuth::cuda_status();
+        py::dict result;
+        result["available"] = info.available;
+        result["description"] = info.description;
+        return result;
+    }, "Probe the current CUDA device on demand.");
     module.def("squared_slowness", &material, py::arg("velocity").noconvert(),
                "Return a new squared slowness field from a borrowed float32 (nx, nz) array.");
     bind_solver<float>(module, "Forward32");

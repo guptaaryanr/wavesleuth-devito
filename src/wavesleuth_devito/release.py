@@ -86,7 +86,7 @@ def doctor_report(*, try_devito: bool = False) -> dict[str, Any]:
         "backends": backend_capabilities(),
         "devito_import": devito_import,
         "notes": [
-            "Devito is the default. Check forward_compiled for each C++ backend in wavesleuth_native.",
+            "Devito is the default. Check forward_compiled for native builds and available for CUDA devices.",
             "The --try-devito option checks the import. Use self-test --try-devito for a tiny simulation.",
         ],
     }

@@ -27,8 +27,10 @@ individual identities differ. Missing provenance in historical files reads
 as `unknown`. Loading an observation never selects a solver.
 
 The identifiers are `devito`, `native` (serial reference), `optimized`
-(optimised serial) and `openmp` (shared memory). The playground
-keeps its float32 arrays for all four. Native float64 fields are available in
+(optimised serial), `openmp` (shared memory), `cuda-baseline` (global-memory
+GPU reference) and `cuda` (optimised GPU). Both GPU identifiers require
+actual CUDA execution. The playground keeps its float32 arrays throughout.
+Native float64 fields are available in
 the standalone library and through the direct `Forward64` binding.
 
 ## Core artifacts

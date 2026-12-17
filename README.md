@@ -11,14 +11,16 @@ there, and inspect why the reconstruction worked or failed.
 
 **Status:** v1.0.0 is the first stable release. The package, fresh artifact schema, canonical challenge suite, blind challenge flow, active sensing flow, and release tooling are versioned together.
 
-Development toward v2 includes a [serial C++20 acoustic reference](docs/phase1/README.md)
-and [optimised serial and OpenMP solvers](docs/phase2/README.md).
-Devito remains the default. Select `--backend native`, `--backend optimized`
-or `--backend openmp` to run simulations and inversions in C++.
+Development toward v2 includes a [serial C++20 acoustic reference](docs/phase1/README.md),
+[optimised serial and OpenMP solvers](docs/phase2/README.md) and
+[native CUDA propagation](docs/phase3/README.md). Devito remains the default.
+Select `--backend native`, `optimized`, `openmp`, `cuda-baseline` or `cuda`
+for simulations and inversions. Run `wavesleuth-devito doctor` to check
+which backends are built and whether a CUDA device is available.
 
 ## What it is
 
-- a local CPU playground for small two dimensional acoustic inverse problems
+- a local playground for two dimensional acoustic inverse problems on CPU or GPU
 - a real Devito forward model, not a NumPy wave surrogate presented as Devito
 - a visual sandbox for sparse acquisition, uncertainty, blind challenges, and
   active sensing

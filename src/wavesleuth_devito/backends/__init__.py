@@ -10,12 +10,16 @@ import numpy as np
 from ..exceptions import ValidationError, WaveSleuthError
 from .contract import ForwardBackend, ForwardConfig, ForwardOutput
 from .devito import DevitoBackend
-from .native import NativeBackend, OpenMPBackend, OptimizedBackend, native_module, require_native_forward
+from .native import (
+    CudaBackend, CudaBaselineBackend, NativeBackend, OpenMPBackend, OptimizedBackend,
+    native_module, require_native_forward,
+)
 
 DEFAULT_BACKEND = "devito"
 FORWARD_BACKENDS = {
     "devito": DevitoBackend, "native": NativeBackend,
     "optimized": OptimizedBackend, "openmp": OpenMPBackend,
+    "cuda-baseline": CudaBaselineBackend, "cuda": CudaBackend,
 }
 
 
@@ -25,7 +29,7 @@ def require_forward_backend(name: str) -> None:
         raise ValidationError(
             f"Unknown forward backend {name!r}. Choose from {', '.join(FORWARD_BACKENDS)}."
         )
-    if name in {"native", "optimized", "openmp"}:
+    if issubclass(FORWARD_BACKENDS[name], NativeBackend):
         require_native_forward(name)
 
 
@@ -44,18 +48,25 @@ def backend_capabilities() -> dict[str, dict]:
             ("native", "wavesleuth_native", ["squared_slowness", "forward"]),
             ("optimized", "wavesleuth_native", ["forward"]),
             ("openmp", "wavesleuth_native", ["forward"]),
+            ("cuda-baseline", "wavesleuth_native", ["forward"]),
+            ("cuda", "wavesleuth_native", ["forward"]),
         )
     }
     compiled = ()
+    device = {"available": False, "description": "CUDA extension missing or built without CUDA"}
     if capabilities["native"]["module_found"]:
         try:
             module = native_module()
             if hasattr(module, "Forward32"):
                 compiled = getattr(module, "forward_backends", ("native",))
-        except WaveSleuthError:
-            pass
-    for name in ("native", "optimized", "openmp"):
+                if "cuda" in compiled:
+                    device = module.cuda_status()
+        except WaveSleuthError as exc:
+            device["description"] = str(exc)
+    for name in ("native", "optimized", "openmp", "cuda-baseline", "cuda"):
         capabilities[name]["forward_compiled"] = name in compiled
+    for name in ("cuda-baseline", "cuda"):
+        capabilities[name].update(device)
     return capabilities
 
 

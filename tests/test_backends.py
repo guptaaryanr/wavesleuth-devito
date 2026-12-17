@@ -136,8 +136,8 @@ def test_operation_discovery_and_no_fallback(world, monkeypatch, tmp_path):
     assert capabilities["numpy"]["module_found"]
     preserved = tmp_path / "challenge_summary.json"
     preserved.write_text("preserve me")
-    with pytest.raises(ValidationError, match="cuda"):
-        run_challenge("circle-easy", out_dir=tmp_path, backend="cuda")
+    with pytest.raises(ValidationError, match="unknown-engine"):
+        run_challenge("circle-easy", out_dir=tmp_path, backend="unknown-engine")
     assert preserved.read_text() == "preserve me"
     monkeypatch.setitem(sys.modules, "devito", None)
     monkeypatch.setitem(sys.modules, "wavesleuth_native", None)
