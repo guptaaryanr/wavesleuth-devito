@@ -1,0 +1,9 @@
+width,method,auc
+2.0,raw,0.81578125
+2.0,calibrate,0.906875
+2.0,project,0.99546875
+2.0,joint,0.98953125
+4.0,raw,0.7959375
+4.0,calibrate,0.86875
+4.0,project,0.9884375
+4.0,joint,0.96453125

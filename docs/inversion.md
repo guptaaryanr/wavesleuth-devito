@@ -374,6 +374,8 @@ the weight of minimum separation as the effective centre count rises.
 Distances are normalised by the domain diagonal. Coordinates break ties
 in ascending x then z order. These heuristics do not optimise information
 gain. The active leaderboard uses its own score, $100\,\mathrm{IoU}-20e-0.25S$.
+For repeat surveys, [sensitivity-based acquisition](#choosing-the-next-crosswell-source)
+uses native wave derivatives and a restricted model of what might change.
 
 ## Recover a change between surveys
 
@@ -697,4 +699,318 @@ every production update.
 ```bash
 python -m benchmarks.inversion.interface_prior
 python -m benchmarks.inversion.interface_prior --proximal-backend cuda
+```
+
+## Monitoring a storage interval between two wells
+
+Would the same instruments have produced this image if nothing in the
+rock had changed? WaveSleuth poses this question for a synthetic saline
+reservoir. It tests for **decreases in acoustic P-wave speed** between
+repeat surveys. In a porous sand, replacement of brine by a more
+compressible fluid can lower the bulk modulus and hence the P-wave
+speed. Pressure, stress, temperature and changes in the rock frame
+can also affect speed. These data alone cannot identify the fluid,
+infer saturation, certify containment or establish a leak.
+
+### Physical scale and model limits
+
+* At the Frio field experiment in Texas, two wells about 30 m apart
+  imaged a change at about 1.5 km depth. Crosswell tomography found
+  local P-wave reductions of roughly 500 m/s and a feature about 5 m
+  thick. Its distribution followed the dipping beds. See
+  [Daley et al., Environmental Geology](https://escholarship.org/uc/item/9tj8w9s0)
+  and their [survey and interpretation](https://escholarship.org/content/qt9tj8w9s0/qt9tj8w9s0_noSplash_e58c11556893227fd1080338a14eec08.pdf).
+* For a separate Frio-II **modelling** study, [Huang and Zhu](https://doi.org/10.1093/gji/ggaa337)
+  used a log-informed model with speeds of 2,650–2,765 m/s in the
+  sand and 2,700 m/s outside it. Their [crosswell example](https://bpb-us-e1.wpmucdn.com/sites.psu.edu/dist/1/57960/files/2020/07/HuangZhu2020_RealTimeMonitoring.pdf)
+  used a 250 Hz Ricker wavelet. Here a 200 Hz pulse and a 2,700 m/s
+  reference give a dominant wavelength of 13.5 m. A 1 m inversion
+  grid does not confer 1 m resolving power.
+* The [prescribed fields](../src/wavesleuth_devito/monitoring/environment.py)
+  span a local 48 × 40 m window with depth increasing downwards. The
+  reference has a weak vertical trend and a smooth 50 m/s reduction
+  in an 8 m band dipping towards smaller $x$. Observations add
+  structure absent from the inversion model. The seven repeats use
+  peak parameters up to 100 m/s to test smaller signals in the
+  linearised regime. The times, shapes and amplitudes are experimental
+  choices. No field records, flow model or rock-physics conversion
+  enter the simulation.
+
+Use metres, milliseconds and m/ms in code. Thus $c=2.7$ means
+2,700 m/s, $m=c^{-2}$ has units ms²/m² and the frequency argument
+0.20 means 200 Hz. Four sources at $x=9$ m and depths 9, 16, 24
+and 31 m illuminate 13 receivers at $x=39$ m every 2 m from depth 8
+to 32 m. The 261-row records span 26 ms, with a 0.1 ms interval.
+Both grids use fourth-order space, a 7 m sponge with peak damping
+0.30 ms/m², and the same time step. The forward solves omit geometric
+spreading in the third dimension, intrinsic attenuation, density
+contrast, elastic conversions, borehole response and coupling.
+Reflections from this finite window can affect late arrivals.
+
+### What enters the estimate
+
+The [recorder](../src/wavesleuth_devito/monitoring/observations.py)
+uses 0.5 m cells. Divide each trace by the cell area in m² to keep
+the integrated point impulse fixed under refinement. The inversion
+uses a **different**, smooth 1 m model. The same 725 cells at
+$10\le x\le38$ m, $8\le z\le32$ m can change in every case,
+including the null. Restricting truth to this region supplies
+support information. The [resolution controls](verification.md#sampling-error-and-physical-bias)
+also test changes outside it. Trace amplitude is in the simulator's
+source convention. A common gain changes the fitted speed scale
+even if it cancels from the detection statistic.
+
+The reference experiment for [crosswell acquisition by Daley et al.](https://www.gseis.rice.edu/Reprints/R057_DaleyEL10HandbookChapter.pdf)
+reported temperature-correlated timing variations of order 1 µs on a
+30 m path. The 0.1-sample challenge here is **10 µs**. Instrument
+scales below are sensitivity tests, not estimates of Frio instrument
+performance.
+
+| Error source | Nominal repeat model | Displaced repeat model |
+|---|---|---|
+| Trigger delay | Uniform ±0.18 samples plus Gaussian shot SD 0.025 samples | Same |
+| Fractional gain | Uniform ±3% plus Gaussian shot SD 0.5% | Same |
+| Source and receiver depth SD | 0.022 m and 0.025 m | 0.12 m and 0.15 m |
+| Ricker frequency SD | 0.1% | 0.4% |
+| Sample noise SD per epoch | 1.5% of global clean reference RMS | Same |
+| Missing shot–receiver trace | Independent probability 8% | Same |
+
+Move each source and receiver before propagation. Receiver positions
+stay fixed across shots of a given repeat. Draw one Gaussian frequency
+perturbation per repeat. This changes both the signature and the
+Ricker peak time. Apply a cubic fractional delay and gain, add
+independent Gaussian noise filtered by $(1,2,1)/\sqrt6$ in time,
+and retain only common samples. The trigger and gain pilot adds
+independent Gaussian errors with SDs 0.012 samples and 0.003 respectively
+to the shot settings. It cannot observe the geology, source spectrum
+or displaced coordinates. This extra instrument is an assumption of
+the calibrated and joint image fits. The detector uses no pilot.
+
+### Clock errors and identifiability
+
+For a path of length $L$ a single travel-time observation
+$t=L/c+t_0$ cannot separate speed from a clock error. At 30 m and
+2,700 m/s, adding 10 µs gives exactly the same arrival as reducing
+the uniform speed by about 2.43 m/s. Waveforms and paths of different
+lengths can help only to the extent that the changes have different
+signatures. The [normal equations with nuisance parameters](numerics.md#separating-acquisition-errors-from-material-changes)
+quantify the distinction.
+
+The [five image fits](../src/wavesleuth_devito/monitoring/imaging.py)
+share $J$, the observed samples, $\lambda=0.2$, $\mu=0.02$,
+unit diffusivity and a $10^{-5}$ relative normal residual tolerance.
+Estimate the delay column as the negative least-squares slope of
+five baseline samples in sample units, and the gain column as the
+central sample. A window touching missing data or either unwritten
+endpoint is excluded. Differentiating into the padded final zero
+introduced a fictitious timing response in preliminary testing.
+An [endpoint regression](../tests/test_crosswell.py) now perturbs
+those rows and checks the profiled subspace.
+
+| Method | Treatment of the difference |
+|---|---|
+| `raw` | Ordinary differential inversion |
+| `calibrate` | Subtract predicted drift from the two pilot readings per shot |
+| `joint` | Fit the residual drift around those same readings with finite penalties |
+| `project` | Eliminate an unrestricted delay and gain per shot |
+| `trace` | Eliminate an unrestricted delay and gain for every trace |
+
+For `joint` use $C=\sigma^2\operatorname{diag}(s_t^{-2},s_g^{-2})$
+per shot, with pilot SDs $s_t,s_g$ above. Set
+$\sigma=0.015\,\mathrm{RMS}(b)\sqrt{2\,(16/6)}$ using available
+baseline centres. The factor two accounts for differencing and 16/6
+is the squared DC gain of the noise filter. This working scale
+approximates low-frequency noise and ignores errors in the fitted
+basis. The [sampling checks](verification.md#what-does-one-reconstructed-value-measure)
+show why a conditional error bar cannot absorb arbitrary model errors.
+
+For a 15 m/s change, the [tangent visibility test](../benchmarks/results/monitoring/visibility.csv)
+finds the closest global delay in sample units by scalar least
+squares. A compact plume resembles 0.064 samples and a broad change
+0.427. Projecting out shot timing and gain retains 43.7% and 6.44%
+of their respective tangent energies. Per-trace projection retains
+10.8% and 0.89%. Near alignment can cost most of the information
+even when the penalised system has a unique solution.
+
+In the [controlled fits](../benchmarks/results/monitoring/drift.csv)
+a 0.1-sample delay alone produced a false peak of 5.97 m/s.
+Peaks here measure the largest absolute speed error of either
+sign on an unchanged medium. At 0.01 and 0.5 samples the peaks
+were 0.585 and 32.47 m/s. A 2% gain
+alone produced 36.04 m/s. With delay 0.1 and a real broad change
+the per-trace fit estimated a mean delay of 0.314, assigning part
+of the rock response to the clock. The gain column below measures
+$\langle\widehat{\Delta c},\Delta c\rangle/\|\Delta c\|^2$ for
+this broad change. The last two columns use medians over 16 separate
+draws of **all** nominal errors.
+
+| Method | False peak at 0.1 samples (m/s) | Broad recovery gain at 0.1 | Null peak, mixture (m/s) | Broad relative error, mixture |
+|---|---:|---:|---:|---:|
+| Raw | 5.97 | 1.166 | 34.71 | 0.749 |
+| Calibrate | 5.36 | 0.959 | 11.77 | 0.398 |
+| Joint | 1.39 | 0.939 | 7.57 | 0.323 |
+| Project | 0.17 | 0.775 | 7.81 | 0.404 |
+| Per trace | 0.14 | 0.512 | 6.19 | 0.495 |
+
+The noisy independent pilot can hurt when the only error is a pure
+delay. Per-trace fitting helps on unchanged records and damages
+extended changes. Even the joint estimator had median relative
+error 0.978 for a **compact** 15 m/s feature with mixed errors.
+The nominal scan detected all 250 separate 15 m/s plume trials.
+That success does not imply reliable amplitude recovery.
+
+### Reading the seven repeat surveys
+
+![Synthetic monitoring sequence with observations withheld at low coverage](../benchmarks/results/monitoring/history.png)
+
+The [sequence](../benchmarks/results/monitoring/history.csv) shares
+one noisy day-zero baseline. The command writes each pair to disk,
+reloads only [public measurements](schema.md#crosswell-records-and-decisions)
+and saves a decision and diagnostic estimate before scoring against
+the prescribed field. The top row is available to the evaluator only.
+Each later image fits a difference from day zero independently.
+No temporal regulariser or estimate of fluid motion is used.
+
+Days 1 and 2 were unchanged. On day 2, adding 0.1 samples of drift
+and 2% gain raised raw RMSE to 8.86 m/s. Joint fitting reduced it
+to 1.44 m/s. Day 3 was detectable only under the nominal calibration.
+The [conservative test](verification.md#calibrating-change-detection)
+therefore abstained. The growing and migrating feature on days 5
+and 7 and two features on day 9 were detected. A single scan maximum
+cannot enumerate features. On day 12 only 27% of the record remained.
+The deliberate loss of coverage precluded an image despite a real
+extensive change. The seven visits illustrate behaviour, and are
+excluded from calibration and rate estimates.
+
+The [replay commands](../README.md#monitor-a-changing-reservoir) use
+independent Devito acquisition and native reconstruction. See the
+[model mismatch controls](verification.md#testing-the-inverse-crime)
+and [active acquisition study](#choosing-the-next-crosswell-source)
+for effects of prior information and measurement budgets.
+
+## Choosing the next crosswell source
+
+[`SensitivityDesign`](../src/wavesleuth_devito/active.py) answers a
+sequential question. Given the paired traces collected so far, which
+unused source would best distinguish changes still plausible under
+the design model? Construct it from the public `ForwardConfig` with
+all candidate shots, reference speed, possible centres, spatial widths,
+speed scale, difference noise level and optional active mask. Pass
+`next_source(records)` a mapping from acquired source indices to
+monitor-minus-baseline arrays of shape (time, receiver). It returns
+the next index. `estimate(records)` gives the model average, centre
+probabilities and all source scores. A complete receiver gather is
+required at each acquired position. For both simulated and measured
+inputs, restrict the model responses, gain and timing modes, and
+observations to `[3:-3]` in time. This excludes both unwritten
+endpoints and keeps two recorded neighbours on each side for cubic
+shifts below one sample. Differentiating across the padded last
+sample would introduce spurious timing information.
+
+The design prior supposes one local feature. Choose its centre $k$
+uniformly, and its signed amplitude $a$ from a standard normal.
+For a Gaussian bell $g_k$ of unit peak and speed scale $s_c$, use
+$v_k=2s_c g_k/c_0^3$ on active cells so that $\delta m=a v_k$
+represents a speed change $-a s_c g_k$ to first order. For each
+candidate source $i$, remove the span of its predicted baseline and
+sample derivative with an orthogonal projector $P_i$. This allows a
+small independent gain and timing error per source. Compute columns
+$f_{ik}=P_i J_i v_k/\sigma$ with native tangents. Assume independent
+Gaussian difference noise with standard deviation $\sigma$ before
+projection. On the retained subspace the noise then has unit variance.
+
+For acquired shots only, define $p_k=1+\sum_i\|f_{ik}\|^2$ and
+$b_k=\sum_i f_{ik}^T\delta d_i/\sigma$. Completing the square gives
+conditional mean $u_k=b_k/p_k$ and variance $1/p_k$ for $a$. Integrating
+out the amplitude gives centre weights
+$w_k\propto p_k^{-1/2}\exp(b_k^2/(2p_k))$. For a proposed source,
+two possible models predict Gaussian records with equal covariance.
+Their Kullback–Leibler divergence is half the squared distance between
+their whitened predictions. Average over two independent posterior
+draws to obtain the score
+
+$$
+U_i = \sum_k w_k\|f_{ik}\|^2(1/p_k+u_k^2)
+      -\left\|\sum_k w_k u_k f_{ik}\right\|^2 .
+$$
+
+Maximise $U_i$ over unused shots. The $1/p_k$ part measures amplitude
+uncertainty within centres. The rest measures disagreement across
+centres. Both can increase the score. The criterion has no guarantee
+of reducing location error. [Small-system tests](../tests/test_survey_design.py)
+use finite differences, an explicit complement basis and dense
+Gaussian covariances to check the weights and both score components.
+They also replace unused traces with invalid values and verify that
+the selected shots and final estimate are unchanged.
+
+### Equal budgets and a failure of adaptive sampling
+
+The [replay](../benchmarks/monitoring/acquisition.py) assumes a shared
+baseline archive at 13 source depths from 8 to 32 m in 2 m increments.
+Each policy can request **three monitor shots**, starting at 20 m.
+Each shot yields 13 traces of 261 samples, of which 255 are used.
+For each trial all policies
+draw from the same noisy records. A source is selected before its
+paired data become available. All use the same estimator. The geometric
+policies use the original distance scores and the updated centre mean
+and effective count $1/\sum w_k^2$ when needed. Fixed adds 12 and
+28 m. Frozen adds 22 and 18 m by ranking the prior scores once.
+
+Use 25 possible centres spaced every 5 m over $x=14$–34 m and
+$z=10$–30 m, widths of 3.4 and 2.4 m, and $s_c=50$ m/s. The assumed
+difference noise standard deviation is $\sqrt{2}$ times 1.5% of the
+nominal baseline RMS. The [instrument](../src/wavesleuth_devito/monitoring/observations.py)
+actually introduces temporal correlation and repeat drift. Disable
+the pilot and dropouts here. Generate off-grid dipping plumes with
+uniformly drawn centres in $[15,33]\times[11,29]$ m, peak decreases
+12–80 m/s and horizontal widths 2.5–5 m. The displaced profile uses
+a 0.5 m observation grid, unresolved background structure, source
+and receiver position errors and a varying wavelet. Here `displaced`
+in the acquisition tables means nominal jitter (2.2 cm source SD,
+2.5 cm receiver SD, 0.1% frequency SD). The separate **detection**
+stress test increases those scales to 12 cm, 15 cm and 0.4%.
+Reconstruct on the nominal 1 m grid. Compare the first-order speed change to the
+prescribed field sampled on that grid.
+
+| Policy | Mean relative speed error | Mean centre error (m) | Distinct shot sequences |
+|---|---:|---:|---:|
+| Fixed | 0.589 | 2.72 | 1 |
+| Spread | 0.581 | 2.55 | 1 |
+| Opposite-best | 0.644 | 3.08 | 4 |
+| Uncertainty | 0.581 | 2.55 | 2 |
+| Frozen | 0.682 | 3.28 | 1 |
+| Sensitivity | 0.661 | 3.18 | 23 |
+
+In 64 paired displaced trials, the sensitivity policy increased mean
+relative error by 0.080 versus spread. A 95% percentile interval from
+5,000 paired bootstrap samples was [0.046, 0.119]. The two uncertainty
+sequences just swapped the end shots. The [trial records](../benchmarks/results/monitoring/acquisition.csv)
+explain why adaptation struggled. After one shot the model put over
+95% weight on a single centre in 59 trials. In 23 of those, its mean
+centre was over 4 m from truth. In 52 trials the amplitude term
+accounted for over 99% of the second shot's utility. Median total
+depth span was 6 m versus 24 m for spread.
+
+The [controls and paired intervals](../benchmarks/results/monitoring/acquisition-summary.csv)
+show the limits of that conclusion. With the same coarse propagation
+model and fixed geometry, sensitivity still gave 0.621 versus 0.561
+for spread. An ideal control deliberately sampled from the exact
+linear prior and white likelihood. No first-shot estimate with over
+95% weight on one centre missed by over 4 m. Mean active-region
+speed RMSE was 0.111 m/s for sensitivity and 0.113 m/s for spread,
+with a paired difference interval spanning zero. Under displaced
+acquisition a broad 30 m/s change gave relative error 0.904 for
+sensitivity. The ranking reversed on unchanged media, where the
+mean apparent peak was 3.77 m/s for sensitivity and 4.84 m/s for
+spread. For plume imaging favour spread on this geometry. Treat
+the centre weights as design assumptions, never as detection confidence.
+
+The shared estimator caches 13 nominal predictions and 325 shot
+tangents, or 663 single-field wave passes. No additional propagation
+is needed for decisions. Median serial replay of the adaptive policy
+on displaced trials took 0.72 ms on a shared machine, excluding setup
+and record generation. Reproduce with the [native build](build.md#native-python-openmp-and-cuda).
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m benchmarks.monitoring.acquisition
 ```

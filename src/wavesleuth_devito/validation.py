@@ -393,6 +393,52 @@ def validate_active_directory(path: str | Path) -> dict[str, Any]:
     return _status(not errors, kind="active", path=str(raw), errors=errors, warnings=warnings, **extra)
 
 
+def _validate_monitor(path: Path, data: dict, strict: bool) -> dict:
+    """Validate a crosswell decision independently of its hidden scenario."""
+    from .monitoring.detection import LOCATIONS
+    from .monitoring.environment import region, survey
+    errors = []
+    try:
+        cfg = survey()
+        if data["backend"] not in ("native", "openmp", "cuda") or not 0 <= data["coverage"] <= 1:
+            errors.append("invalid backend or coverage")
+        result = data["decision"]
+        p, nominal = result["p_value"], result["nominal_p"]
+        image, point = data["image"], result["location"]
+        if p is None:
+            expected = "inconclusive"
+            if any(x is not None for x in (image, nominal, result["score"])):
+                errors.append("unexpected estimate for unavailable data")
+        else:
+            if not 0 < nominal <= p <= 1 or not np.isfinite(result["score"]):
+                errors.append("invalid empirical rank or score")
+            expected = ("detected" if p <= .05 else "inconclusive" if p <= .20 or nominal <= .05
+                        else "no detection")
+            field, offsets = np.asarray(image["speed_loss_m_s"]), np.asarray(image["offsets"])
+            if (image["treatment"] not in ("joint", "project") or field.shape != cfg.shape
+                    or not np.isfinite(field).all() or np.any(field[~region(cfg)])
+                    or offsets.shape != (len(cfg.sources), 2) or not np.isfinite(offsets).all()
+                    or not 0 <= image["relative_residual"] <= 1e-5
+                    or type(image["iterations"]) is not int or not 0 <= image["iterations"] <= 100):
+                errors.append("invalid diagnostic image or solve")
+        if (result["outcome"] != expected or (point is not None) != (expected == "detected")
+                or point is not None and tuple(point) not in LOCATIONS):
+            errors.append("inconsistent decision or location")
+        if strict:
+            if (data["project"] != PROJECT_NAME or data["schema_version"] != ARTIFACT_SCHEMA_VERSION
+                    or not data["created_utc"] or not data["version"]):
+                errors.append("invalid monitoring provenance")
+            for label in ("unchanged", "displaced"):
+                catalog = data["calibration"][label]
+                digest = catalog["sha256"]
+                if (type(catalog["count"]) is not int or catalog["count"] < 19
+                        or len(digest) != 64 or len(bytes.fromhex(digest)) != 32):
+                    errors.append("invalid calibration identity")
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        errors.append(str(exc))
+    return _status(not errors, kind="monitor", path=str(path), errors=errors)
+
+
 def validate_artifact_path(path: str | Path, *, strict: bool = False) -> dict[str, Any]:
     """Auto-detect and validate a WaveSleuth artifact path."""
     p = Path(path)
@@ -405,6 +451,10 @@ def validate_artifact_path(path: str | Path, *, strict: bool = False) -> dict[st
     if p.suffix == ".npz":
         try:
             with np.load(p, allow_pickle=False) as data:
+                if {"baseline", "monitor", "observed"} <= set(data.files):
+                    from .monitoring.observations import load_pair
+                    load_pair(p)
+                    return _status(True, kind="crosswell-pair", path=str(p))
                 if "survey_json" in data:
                     if data["method"].item() == "invert-change":
                         return _validate_change(p, data, strict=strict)
@@ -417,6 +467,8 @@ def validate_artifact_path(path: str | Path, *, strict: bool = False) -> dict[st
             data = load_json(p)
         except Exception as exc:
             return _status(False, kind="json", path=str(p), errors=[str(exc)])
+        if isinstance(data, dict) and data.get("method") == "monitor":
+            return _validate_monitor(p, data, strict)
         if "grid" in data and "medium" in data and "acquisition" in data:
             return validate_world_file(p)
         if "challenge" in data and ("challenge_score" in data or "physical_score" in data or "score_summary" in data):

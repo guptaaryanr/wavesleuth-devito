@@ -1185,3 +1185,330 @@ python -m pytest -s tests/test_derivatives.py tests/test_diffusion.py
 python -m pip install -c benchmarks/constraints.txt scipy
 OPENBLAS_NUM_THREADS=1 python -m benchmarks.inversion.conditioning
 ```
+
+## What does one reconstructed value measure?
+
+Fix a model contrast $f$ **before seeing the monitor data**. Examples
+include the mean change over a patch and the difference between two
+depths. Write $P$ for extension by zero outside the inversion region,
+$A=JP$, $W$ for the symmetric data weight after missing samples and
+nuisance fitting, and $R$ for the regularisation Hessian on free cells.
+For a converged [linearised solve](numerics.md#regularised-imaging-of-a-change)
+the fitted increment is $\hat x=H^{-1}A^TWd$, where
+$H=A^TWA+R$. The matrix-free [resolution calculation](../src/wavesleuth_devito/monitoring/resolution.py)
+uses one normal solve and two wave actions per contrast.
+
+$$
+Hz=P^Tf,\qquad q=W A z,\qquad k=J^T q.
+$$
+
+By symmetry $f^TP\hat x=q^Td$. For noiseless linear data from a true
+increment $u$, the expected fitted value is $k^Tu$. The row $k$ is
+an averaging kernel. Its negative lobes can subtract distant changes
+and even fixed cells can influence the answer. Compare $k^Tu$ to
+$f^Tu$ to measure bias. With spatial smoothing, interchanging the
+target and the input perturbation can give different results because
+$H^{-1}A^TWA$ need not be symmetric.
+
+For independent sample noise of standard deviation $\sigma$ in the
+**difference**, a temporal filter $T$ and additional independent
+unit-variance disturbances with trace signatures $b_i$, the conditional
+sampling variance is
+
+$$
+\operatorname{Var}(q^Td)=\sigma^2\|T^Tq\|^2+\sum_i(b_i^Tq)^2.
+$$
+
+This uses $W$ twice when propagating white noise. Replacing $W^2$ by
+$W$ would fail for partial attenuation. A posterior variance would
+need an additional probability model for the physical increment.
+In particular, with no measurements both $k$ and the sampling
+variance vanish even though the physical change is unknown.
+These formulas exclude uncertainty in the reference, sensor mask,
+fitted basis, tuning and model choice. Early stopping is generally
+nonlinear in the data, so the diagnostic rejects unconverged solves.
+
+The [small checks](../tests/test_resolution.py) assemble all 42
+Jacobian columns from centred differences of nonlinear simulations,
+form a dense inverse on 20 free cells, and construct the noise
+covariance before removing missing samples. This verifies $q$, $k$,
+partial attenuation and the propagated standard error independently
+of the matrix-free products. In a separate test 256 complete noisy
+inversions must agree with $q^Td$ within $2\times10^{-11}$ and
+their sample standard deviation must be within 15% of prediction.
+For joint inversion use `prepare(pair, "joint").options()` as keyword
+arguments to `resolution` and its pilot-adjusted `data` for `estimate`.
+
+### Crosswell resolution
+
+![Signed averaging kernels at the midpoint](../benchmarks/results/monitoring/resolution.png)
+
+The [experiment](../benchmarks/monitoring/resolution.py) fixes the
+nominal crosswell model and a missing receiver at depth 16 m. Exclude
+the first and last two samples. Use the clean nominal baseline $b$
+to define two global nuisance signatures, $b$ and its negative centred
+time difference in sample units. This controlled problem isolates the
+effect of fitting **one common clock and gain**. The operational
+shot-specific correction also has to estimate its basis from noisy
+data. Here $W$ removes a fraction $a$ of the orthogonal projection
+onto the two signatures, with $a=1$ for full removal.
+
+At each cell convert a squared-slowness increment to a first-order
+speed loss in m/s by multiplying by $500c_0^3$ with $c_0$ in m/ms.
+The panels show weights on true speed losses for a single estimate
+at $(24,20)$ m. Dashed lines locate the wells. Use
+$\lambda=0.2$ in the first two panels and 2 in the third, always
+with $\mu=0.1\lambda$. The [kernel statistics](../benchmarks/results/monitoring/resolution.csv)
+weight squared distances from the midpoint by squared response in
+the active region. In the middle panel the RMS extents are 5.05 m
+across the wells and 3.41 m in depth. A change confined to the
+midpoint contributes only 2.71% of its amplitude to this estimate.
+These widths include distant side lobes and are specific to this
+design and regularisation.
+
+To probe directionality, give the active grid a speed loss proportional
+to a cosine, peaking at the midpoint and with wavelength 12 m. Project
+the recovered field onto the same cosine and divide by its squared
+norm. At $\lambda=0.2$ with nuisance removal the fitted fraction was
+0.922 for variation in depth and 0.089 for variation along the
+interwell axis. Before projection, the response norm per unit input
+norm was already 2.80 times larger for the depth pattern. Projection
+retained 99.8% of its trace norm but just 24.1% for the interwell
+pattern. Alternating signs at adjacent horizontal nodes gave a fitted
+fraction below 0.001. The source and receiver geometry and the removal
+of arrival-time information both limit what can be learned.
+
+### Sampling error and physical bias
+
+The [repeat study](../benchmarks/results/monitoring/resolution-repeats.csv)
+uses 512 independent Gaussian noise realisations, paired across
+estimators. Each epoch has pointwise noise SD 1.5% of the baseline RMS,
+filtered by $(1,2,1)/\sqrt6$. Add linear gain and delay signatures with
+independent Gaussian coefficients of SD 1% and 0.1 samples. Compute
+each estimate with $q^Td$. For the first stress trial also reconstruct
+the entire field for each setting, requiring agreement to $10^{-4}$
+m/s absolute plus $10^{-5}$ relative tolerance.
+
+| $\lambda$ | Removal $a$ | Predicted SD (m/s) | Matched SD (m/s) | Stress SD (m/s) | Mean under linear data (m/s) |
+|---:|---:|---:|---:|---:|---:|
+| 0.2 | 0 | 7.57 | 7.70 | 13.21 | 49.21 |
+| 0.2 | 0.9 | 2.04 | 2.08 | 2.73 | 48.95 |
+| 0.2 | 1 | 1.23 | 1.22 | 2.69 | 48.72 |
+| 0.02 | 1 | 3.63 | 3.71 | 6.79 | 57.55 |
+| 2 | 1 | 0.44 | 0.43 | 1.12 | 33.55 |
+
+The last column is the predicted mean for a prescribed Gaussian plume
+with peak speed loss 75 m/s at the midpoint. At $\lambda=0.2$, $a=1$,
+intervals of the form $q^Td\pm1.96\,\mathrm{SD}$ covered the expected
+estimate in 486 of 512 trials and the true peak in **none**. The same
+noise gives 486 of 512 covers of zero for an unchanged medium. These
+intervals describe repeatability around a blurred estimate. For the
+stress column the [recorder](../src/wavesleuth_devito/monitoring/observations.py)
+instead repeats full nonlinear measurements on the fine grid with
+unresolved structure, displaced instruments, altered source bandwidth,
+shot variability and timing and amplitude drift. Use `repeat_settings`
+with random trace loss disabled to keep the mask fixed. All five
+conditional predictions underestimated the actual spread there.
+
+Why did weaker smoothing improve the linear mean yet leave a similar
+estimate on nonlinear data? In the [amplitude sweep](../benchmarks/results/monitoring/resolution-bias.csv)
+hold geometry and background fixed and change only the plume strength.
+At $\lambda=0.02$ the gap between tangent and nonlinear estimates grew
+from 0.18 to 0.72, 2.94 and 12.22 m/s as the peak doubled from 9.375
+to 75 m/s. At the largest amplitude both $\lambda=0.02$ and 0.2
+returned about 45.35 m/s. Amplifying linearisation error cancelled the
+benefit of reducing smoothing. The weaker penalty also increased
+sensitivity to fixed cells. A 10 m/s loss around the upper source,
+restricted to $x\le9$ m, induced a spurious midpoint loss of 0.40 m/s
+at $\lambda=0.02$ versus 0.15 at 0.2.
+
+Reproduce with the [native extension](build.md#native-python-openmp-and-cuda).
+
+```bash
+python -m pytest -q tests/test_resolution.py
+OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg python -m benchmarks.monitoring.resolution
+```
+
+## Testing the inverse crime
+
+How much does reconstruction benefit when synthetic acquisition
+shares assumptions with the inverse model? In the [generation controls](../benchmarks/monitoring/identifiability.py)
+hold the inversion fixed at 1 m, with the smooth reference, no
+drift correction and the [same regularisation](inversion.md#clock-errors-and-identifiability).
+Place a dipping plume at $(22,20)$ m with peak speed loss 75 m/s.
+All surveys use nonlinear propagation. The most favourable control
+shares the solver, grid, background and acquisition geometry, but
+the inversion still linearises the wave equation.
+
+Write $d$ for a monitor-minus-baseline record, $d_0$ for the
+favourable control and $v$ for the prescribed speed increment on
+the coarse grid. Form $u=(c_0+v)^{-2}-c_0^{-2}$. The three columns
+below are relative Euclidean norms, $\|d-d_0\|/\|d_0\|$,
+$\|d-Ju\|/\|d\|$ and $\|\hat v-v\|/\|v\|$. The first two use the
+whole record, while the fit uses the common interior time window.
+
+| Change to acquisition | Difference mismatch | Tangent error | Speed error |
+|---|---:|---:|---:|
+| None, C++ FP64 | 0 | 0.0635 | 0.388 |
+| Independent Devito FP32 | 0.000072 | 0.0635 | 0.388 |
+| C++ with 0.5 m cells | 0.0833 | 0.0916 | 0.385 |
+| Devito with 0.5 m cells | 0.0833 | 0.0916 | 0.385 |
+| Unresolved background | 0.0658 | 0.120 | 0.440 |
+| Moved instruments and changed pulse | 0.290 | 0.332 | 0.457 |
+| Devito, 0.5 m, structure and acquisition errors | 0.305 | 0.352 | 0.472 |
+
+The [results](../benchmarks/results/monitoring/generation.csv)
+include baseline mismatch, peak estimates and solver residuals.
+Scale the point impulse by inverse cell area on both grids. In the
+moved cases use one matched draw (seed 219) with depth SDs of 3 cm
+for sources and 4 cm for receivers and relative frequency SD 0.2%.
+There is no added recording noise. Refinement changed the data
+substantially yet slightly improved the speed error in this example.
+Even in the favourable control the recovered peak was only 46.9 m/s.
+Agreement between implementations cannot remove blur or linearisation
+bias. Both implementations share the same simplified acoustic physics.
+
+## Calibrating change detection
+
+### A survey-level test
+
+For a possible speed loss $g_k$ use the masked tangent signature
+$h_k=J(2g_k/c_0^3)$ with $g_k$ restricted to the public interwell
+region. Search 42 circular Gaussians with centres every 4 m from
+12 to 36 m across the wells and 10 to 30 m down. For baseline $b$,
+difference $d$ and the [shot timing and gain projection](numerics.md#separating-acquisition-errors-from-material-changes)
+$W$, use the one-sided statistic
+
+$$
+S=\max_k\frac{h_k^TWd}{\sqrt{h_k^TWh_k}\,\mathrm{RMS}(b)}.
+$$
+
+The numerator is the improvement direction for a positive amplitude
+and the denominator accounts for observable template length and
+common instrument scale. Use only centres of complete five-sample
+windows away from the padded endpoints. The basis itself depends on
+the noisy baseline. Calibrate the **maximum over the entire search**
+on synthetic unchanged pairs, avoiding a Gaussian assumption for $S$.
+
+The [experiment](../benchmarks/monitoring/detection.py) separates
+random streams by stage, case and repeat. Development uses root 84219
+and stream 0. It compares widths 2 and 4 m and four nuisance treatments
+on 80 unchanged pairs and 40 each at 12 and 25 m/s, a quarter broad.
+The [development AUC](../benchmarks/results/monitoring/development.csv)
+favoured a 2 m standard deviation and projection per shot (0.9955
+versus 0.9895 for joint fitting). Freeze those choices. The pilot
+can help with imaging but plays no role in the selected scan.
+
+Use root 61583, stream 1 for [499 separate unchanged pairs](../benchmarks/results/monitoring/unchanged.csv)
+and streams 2–17 for evaluation. Each pair has new baseline and
+repeat errors on one fixed heterogeneous earth. Compute
+
+$$
+p=\frac{1+\#\{i:S_i\ge S\}}{n+1}.
+$$
+
+Under exchangeability with the calibration scores, the test rank
+is uniform without ties and conservative with ties. The 5% rejection
+rate bound is marginal over calibration and test draws. It does not
+guarantee that every saved calibration has conditional size 5%.
+Call $p\le0.05$ detected, $0.05<p\le0.20$ inconclusive and larger
+values no detection. A silent reference shot, less than 70% usable
+coverage overall or less than 50% on any shot forces an inconclusive
+outcome. Absence of detection cannot establish stability of the medium.
+
+### Sensitivity under nominal repeatability
+
+The [4,550 evaluation records](../benchmarks/results/monitoring/evaluation.csv)
+include unchanged pairs, 11 plume amplitudes, two broad changes
+and a displacement challenge. Draw centres uniformly in
+$[15,33]\times[13,27]$ m. The dipping Gaussian has horizontal
+and depth scales of 4 and 2.32 m, or 15 and 9 m for a broad
+change. Peak means the continuous amplitude parameter. The
+[operating curve](../benchmarks/results/monitoring/operating.csv)
+counts abstentions in the denominator. Intervals for proportions
+are pointwise 95% Wilson intervals conditional on the saved calibration.
+
+| Peak loss (m/s) | Detected | Inconclusive | Detection rate (95% interval) | Detected within 5 m, all trials |
+|---:|---:|---:|---:|---:|
+| 0 | 25/800 | 128 | 3.1% (2.1–4.6%) | — |
+| 4 | 58/250 | 85 | 23.2% (18.4–28.8%) | 16.4% |
+| 6 | 135/250 | 74 | 54.0% (47.8–60.1%) | 48.4% |
+| 8 | 210/250 | 28 | 84.0% (78.9–88.0%) | 80.0% |
+| 10 | 245/250 | 5 | 98.0% (95.4–99.1%) | 96.0% |
+
+The first tested peak reaching 80% empirical power was **8 m/s**.
+The median distance from the winning scan centre to the true centre
+among its 210 detections was 1.84 m (95% percentile interval 1.65–2.10 m,
+2,000 bootstrap samples). This excludes missed changes. A simultaneous
+Hoeffding bound across all 11 plume amplitudes subtracts
+$\sqrt{\log(2\cdot11/0.05)/(2\cdot250)}=0.1103$ from each fraction.
+The first tested peak clearing 80% with this margin was **10 m/s**.
+Neither result yields a continuous detection threshold. Broad changes
+gave 163/200 detections at 5 m/s and 200/200 at 15 m/s. A large
+integrated response can survive severe fractional information loss.
+
+### What breaks when the instruments move?
+
+Apply the same nominal rule with [larger displacement errors](inversion.md#what-enters-the-estimate).
+It detected 199/200 plumes at 20 m/s but also **390/400 unchanged
+pairs**. In a [paired replay](../benchmarks/results/monitoring/repeatability.csv)
+vary one error scale at a time with identical random draws. The
+matched nominal control gave 17 false alarms. Increasing only the
+source depth SD gave 368, only the receiver depth SD gave 333 and
+only the frequency SD gave 23. The increase from source displacement was 87.75
+percentage points (95% paired bootstrap interval 84.5–91.0 points,
+10,000 resamples). Timing and gain projection leaves changes in the
+relative arrivals along different paths.
+
+After this failure, retain the same scan and add a second
+[unchanged calibration](../benchmarks/results/monitoring/displaced.csv)
+of 499 displaced repeats on stream 60. The public `monitor` uses
+the larger of the two ranks. If the nominal test detects a change
+and the second test disagrees, abstain. Under either calibrated
+population rejection requires rejection by its valid test. This
+does not cover arbitrary intermediate conditions or other geology.
+
+![Pointwise Wilson intervals and detection rates under the two rules](../benchmarks/results/monitoring/operating.png)
+
+Use [fresh trials](../benchmarks/results/monitoring/robustness.csv)
+for this revised rule, with stream numbers 1000, 2000 or 3000 plus
+the peak in m/s. The panels above use different horizontal scales.
+
+| Peak (m/s) | Nominal instruments, detected | Displaced instruments, detected | Displaced, inconclusive |
+|---:|---:|---:|---:|
+| 0 | 0/400 | 22/400 | 368 |
+| 10 | 0/160 | 8/160 | 148 |
+| 20 | 0/160 | 22/160 | 137 |
+| 40 | 153/160 | 131/160 | 29 |
+| 60 | 160/160 | 157/160 | 3 |
+
+With displaced instruments the nominal test alone again gave
+390/400 false alarms. Requiring agreement reduced the rate to 5.5%
+(3.7–8.2%). Under nominal conditions the upper interval endpoint
+for 0/400 was 0.95%, but **all** nominal 20 m/s changes became
+inconclusive. At 40 m/s both fractions first exceeded 80% on this
+grid. The displaced interval still spans 75.2–87.1%. Independent
+Devito acquisition under nominal conditions yielded 0/100 false
+alarms and 100/100 detections at 80 m/s. These checks vary the
+numerics and measurements on one synthetic earth.
+
+All tests here concern a single visit. For seven planned visits
+`history.csv` also gives $\min(1,7p)$, a Bonferroni adjustment
+valid even with a shared baseline **if** each visit's rank is valid.
+The [demo](inversion.md#reading-the-seven-repeat-surveys) deliberately
+changes error distributions and coverage, so those values illustrate
+the calculation without establishing sequence-wide error control.
+
+Run these commands in order with the [native extension and Devito](build.md#native-python-openmp-and-cuda).
+They recreate the acquisition controls, drift comparisons, calibration,
+[paired displacement study](../benchmarks/monitoring/repeatability.py)
+and [revised evaluation](../benchmarks/monitoring/robustness.py)
+in `runs/benchmarks/monitoring`.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MPLBACKEND=Agg
+python -m benchmarks.monitoring.identifiability
+python -m benchmarks.monitoring.detection
+python -m benchmarks.monitoring.repeatability
+python -m benchmarks.monitoring.robustness
+```

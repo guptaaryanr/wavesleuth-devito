@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from .active import collect_active_leaderboard, run_active_demo
@@ -174,6 +175,21 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--memory-mib", type=int, default=0, help="Wave workspace limit in MiB, 0 for no cap.")
     change.set_defaults(func=cmd_invert_change)
     field.set_defaults(func=cmd_invert_field)
+
+    monitor = subparsers.add_parser("monitor", help="Test one recorded crosswell pair for a speed decrease.")
+    monitor.add_argument("record", type=Path, help="Crosswell waveform pair (.npz).")
+    monitor.add_argument("--out", type=Path, required=True, help="Write a decision and diagnostic image (.json).")
+    monitor.set_defaults(func=cmd_monitor)
+    series = subparsers.add_parser("monitor-demo", help="Replay the synthetic crosswell monitoring sequence.")
+    series.add_argument("--out-dir", required=True, type=Path)
+    series.add_argument("--acquisition", choices=("native", "devito"), default="native")
+    series.add_argument("--seed", type=int, default=2026)
+    series.set_defaults(func=cmd_monitor_demo)
+    for command in (monitor, series):
+        command.add_argument("--calibration", type=Path, required=True,
+                             help="Directory containing unchanged.csv and displaced.csv.")
+        command.add_argument("--backend", choices=("native", "openmp", "cuda"), default="native")
+        command.add_argument("--threads", type=int, default=1, help="Maximum shot workers for OpenMP.")
 
     p_vworld = subparsers.add_parser("visualize-world", help="Plot a world velocity model.")
     p_vworld.add_argument("world", help="Input world JSON path.")
@@ -361,6 +377,20 @@ def cmd_simulate(args: argparse.Namespace) -> int:
         noise_seed=args.noise_seed,
     )
     print(f"wrote {args.out}")
+    return 0
+
+
+def cmd_monitor(args: argparse.Namespace) -> int:
+    from .monitoring.workflow import monitor_file
+
+    _json_print(monitor_file(args.record, args.out, args.calibration, args.backend, args.threads))
+    return 0
+
+
+def cmd_monitor_demo(args: argparse.Namespace) -> int:
+    from .monitoring.workflow import run_history
+
+    _json_print(run_history(args.out_dir, args.calibration, args.backend, args.threads, args.acquisition, args.seed))
     return 0
 
 

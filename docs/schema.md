@@ -77,6 +77,56 @@ Strict checks also cover provenance, schema and work counters. A valid
 `iteration_limit` result can still have a large residual. Validation
 does not repeat propagation or guarantee positive final squared slowness.
 
+## Crosswell records and decisions
+
+`monitor` accepts a pickle-free NPZ on the
+[fixed survey](inversion.md#what-enters-the-estimate). Arrays use
+the same source order, receiver order, time origin and point-load
+normalisation as the simulator. There is no resampling, unit
+detection or independent normalisation of each visit.
+
+| Member | Shape | Meaning |
+|---|---|---|
+| `baseline`, `monitor` | (4, 261, 13) | Floating-point reference and repeat amplitudes, indexed by shot, time and receiver |
+| `observed` | (4, 261, 13) | Boolean, true where **both** observations are available and finite |
+| `pilot` (optional) | (4, 2) | Independent instrument readings per shot, delay in 0.1 ms sample units (positive means later) and fractional gain |
+
+The [writer](../src/wavesleuth_devito/monitoring/observations.py)
+zeros masked samples. The estimator ignores those entries and does
+not read epoch labels, true positions, anomaly parameters or fields.
+`coverage` is the raw fraction present. The decision uses a stricter
+check on complete windows.
+
+`--calibration` names a directory with `unchanged.csv` and
+`displaced.csv`. Each file has header `repeat,score`, consecutive
+indices from zero and at least 19 finite scores. To recalibrate,
+use the [frozen scanner](../src/wavesleuth_devito/monitoring/detection.py)
+`Scanner(Imager(), WIDTH)` and record `scanner.scan(pair, CORRECTION).score`
+once per independent known-unchanged pair under each instrument
+regime. Keep evaluation pairs separate. A new geometry or source
+convention requires revisiting the forward model and calibration.
+
+The [decision JSON](../src/wavesleuth_devito/monitoring/workflow.py)
+contains the backend, project metadata and each calibration count
+and SHA-256 digest of the ordered scores as little-endian FP64.
+`decision` gives the outcome, reason, scan maximum, `nominal_p` and
+conservative `p_value`. Only detections include a location in metres
+$(x,z)$. Failed coverage or silent shots give null scores, ranks
+and image. Otherwise `image` reports iterations, relative normal
+residual, fitted offsets in pilot units and `speed_loss_m_s` on
+the (49, 41) grid. Positive values mean slower propagation. Values
+outside the active region are zero. With a pilot the image uses
+`joint`, otherwise `project`. Images are diagnostics even when the
+outcome is inconclusive.
+
+`validate --strict` checks the pair and report structure, rank and
+decision consistency, solve diagnostics and calibration identity
+format. It cannot establish that a pair came from the calibrated
+population or that a report belongs to a particular pair. Replaying
+the [command](../README.md#monitor-a-changing-reservoir) recomputes
+the estimate. The demo's `history.csv` and `history.png` also use
+truth for evaluation and must stay out of estimation.
+
 ## Reconstruction JSON
 
 `backend` identifies the predictor and `observation_backend` identifies

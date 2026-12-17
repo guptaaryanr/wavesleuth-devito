@@ -57,6 +57,34 @@ Batched CUDA sped up search by **16.8×** and the complete run by **1.77×**.
 The [measurement protocols and data](docs/performance.md) identify the
 hardware, source revisions, timing boundaries and variability.
 
+## Monitor a changing reservoir
+
+Can a clock error look like a change in the rock? In a
+[synthetic crosswell survey](docs/inversion.md#monitoring-a-storage-interval-between-two-wells),
+10 µs of delay produced a peak absolute speed error of 5.97 m/s.
+Fitting timing and gain per shot reduced it to 0.17 m/s, but also removed much
+of the signal from a broad change. The [calibration study](docs/verification.md#calibrating-change-detection)
+measures how often the detector raises a false alarm, misses a
+change or returns an inconclusive result.
+
+From the repository root with the [native extension](docs/build.md#native-python-openmp-and-cuda)
+and Devito installed, run seven repeat surveys and replay day 5
+from its saved measurements.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
+wavesleuth-devito monitor-demo --acquisition devito --backend native \
+  --calibration benchmarks/results/monitoring --out-dir runs/crosswell
+wavesleuth-devito monitor runs/crosswell/day-05.npz \
+  --calibration benchmarks/results/monitoring --out runs/crosswell/replay.json
+wavesleuth-devito validate --strict runs/crosswell/day-05.npz runs/crosswell/replay.json
+```
+
+Open `runs/crosswell/history.png` to compare the
+[prescribed changes and recovered images](benchmarks/results/monitoring/history.png).
+Omit `--acquisition devito` for native simulation throughout.
+The supplied calibration applies only to this synthetic experiment.
+
 ## Try a reconstruction
 
 From a checkout with Python 3.12 and a C compiler for Devito, run
