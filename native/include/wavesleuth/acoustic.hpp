@@ -77,6 +77,8 @@ struct ForwardResult {
 
 template<class Real>
 class ForwardSolver;
+template<class Real>
+class CircleBatch;
 
 // Dense right-hand side for initial-value and manufactured-solution problems.
 // All planes are contiguous in (x,z) order. Views expire at the next mutation.
@@ -101,6 +103,7 @@ public:
 
 private:
     friend class ForwardSolver<Real>;
+    friend class CircleBatch<Real>;
     friend struct detail::CudaExperiment;
     WaveStepper(Scheme scheme, Execution execution, bool shots);
     void stage_mass(std::span<const Real> velocity);
@@ -127,6 +130,7 @@ public:
 
 private:
     friend struct detail::CudaExperiment;
+    friend class CircleBatch<Real>;
     using Stencil = detail::Stencil<Real>;
     [[nodiscard]] Stencil stencil(Point p) const;
     bool record(std::size_t shot, std::size_t n, std::span<Real> field,

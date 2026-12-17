@@ -1,4 +1,5 @@
 #include "device.hpp"
+#include "objective.hpp"
 
 #include <cuda_runtime.h>
 #ifdef WAVESLEUTH_CUDA_GUARDS
@@ -174,9 +175,14 @@ __device__ T difference(const T* u, size_t i, size_t n, size_t stride, bool wall
     return (16 * near - far) / 12;
 }
 
-template<int Order, class T, bool Tiled = false, bool Transposed = false>
-__global__ void propagate(Parameters<T> p, const T* __restrict__ current,
-                          T* __restrict__ old, const T* forcing) {
+// Fix which product rounds first in a sum of products. Otherwise the
+// compiler can contract opposite terms for individual and batched grids.
+__device__ inline float product_rn(float a, float b) { return __fmul_rn(a, b); }
+__device__ inline double product_rn(double a, double b) { return __dmul_rn(a, b); }
+
+template<int Order, class T, bool Tiled, bool Transposed>
+__device__ __forceinline__ void advance_tile(Parameters<T> p, const T* __restrict__ current,
+                                             T* __restrict__ old, const T* forcing) {
     constexpr unsigned radius = Order / 2;
     const unsigned tz = Transposed ? threadIdx.y : threadIdx.x;
     const unsigned tx = Transposed ? threadIdx.x : threadIdx.y;
@@ -208,13 +214,19 @@ __global__ void propagate(Parameters<T> p, const T* __restrict__ current,
         const size_t i = x * p.nz + z;
         const T* u = Tiled ? tile + (tx + radius) * pitch + tz + radius : current + i;
         const T lap = p.ix2 * difference<Order>(u, x, p.nx, Tiled ? pitch : p.nz, p.wall)
-                    + p.iz2 * difference<Order>(u, z, p.nz, 1, p.wall);
+                    + product_rn(p.iz2, difference<Order>(u, z, p.nz, 1, p.wall));
         const T rhs = forcing ? lap + forcing[i] : lap;
         const T m = p.mass[i];
-        const T value = *u + (m * (*u - old[i]) + p.k2 * rhs) / (m + p.k * p.damping[i]);
+        const T value = *u + (m * (*u - old[i]) + product_rn(p.k2, rhs)) / (m + p.k * p.damping[i]);
         old[i] = value;
         p.validate(value);
     }
+}
+
+template<int Order, class T, bool Tiled = false, bool Transposed = false>
+__global__ void propagate(Parameters<T> p, const T* __restrict__ current,
+                          T* __restrict__ old, const T* forcing) {
+    advance_tile<Order, T, Tiled, Transposed>(p, current, old, forcing);
 }
 
 // One ordered sparse writer handles coincident sources without floating atomics.
@@ -491,7 +503,15 @@ public:
         if (bad) throw std::overflow_error("Nonfinite CUDA wavefield or acquisition");
     }
 };
+#include "batch_cuda.cuh"
 }  // namespace
+
+template<class T>
+std::unique_ptr<detail::Ensemble<T>> detail::cuda_ensemble(const detail::Survey<T>& survey) {
+    return std::make_unique<GpuEnsemble<T>>(survey);
+}
+template std::unique_ptr<detail::Ensemble<float>> detail::cuda_ensemble(const detail::Survey<float>&);
+template std::unique_ptr<detail::Ensemble<double>> detail::cuda_ensemble(const detail::Survey<double>&);
 
 CudaStatus cuda_status() {
     int id{};

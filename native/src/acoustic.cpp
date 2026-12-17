@@ -1,5 +1,6 @@
 #include <wavesleuth/acoustic.hpp>
 #include "device.hpp"
+#include "population.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -59,6 +60,31 @@ CudaStatus cuda_status() {
 bool cuda_compiled() noexcept { return true; }
 #endif
 
+template<class Real>
+std::vector<Real> detail::make_damping(Scheme scheme) {
+    const auto [nx, nz] = scheme.grid.shape;
+    std::vector<Real> damping(scheme.grid.shape.size());
+    const auto width = std::min(scheme.sponge_width, std::min(nx, nz) / 2 - 1);
+    if (scheme.boundary == Boundary::sponge && width && scheme.sponge_strength > 0) {
+        const Real strength = static_cast<Real>(scheme.sponge_strength);
+        require(positive(strength) && positive(strength * static_cast<Real>(scheme.dt)),
+                "Sponge outside the selected precision");
+        for (std::size_t x = 0; x < nx; ++x) {
+            for (std::size_t z = 0; z < nz; ++z) {
+                const auto dist = std::min({x, nx - 1 - x, z, nz - 1 - z});
+                if (dist < width) {
+                    const Real taper = static_cast<Real>(width - dist) / static_cast<Real>(width);
+                    damping[x * nz + z] = strength * taper * taper;
+                }
+            }
+        }
+    }
+    return damping;
+}
+
+template std::vector<float> detail::make_damping<float>(Scheme);
+template std::vector<double> detail::make_damping<double>(Scheme);
+
 template<class Real> WaveStepper<Real>::~WaveStepper() = default;
 template<class Real> WaveStepper<Real>::WaveStepper(WaveStepper&&) noexcept = default;
 template<class Real>
@@ -102,23 +128,8 @@ WaveStepper<Real>::WaveStepper(Scheme scheme, Execution execution, bool shots) :
         previous_.resize(count);
         current_.resize(count);
     }
-    damping_.resize(count);
+    damping_ = detail::make_damping<Real>(scheme);
     if (execution != Execution::cuda || !shots) next_.resize(count);
-    const auto width = std::min(scheme.sponge_width, std::min(nx, nz) / 2 - 1);
-    if (scheme.boundary == Boundary::sponge && width && scheme.sponge_strength > 0) {
-        const Real strength = static_cast<Real>(scheme.sponge_strength);
-        require(positive(strength) && positive(strength * static_cast<Real>(scheme.dt)),
-                "Sponge outside the selected precision");
-        for (std::size_t x = 0; x < nx; ++x) {
-            for (std::size_t z = 0; z < nz; ++z) {
-                const auto dist = std::min({x, nx - 1 - x, z, nz - 1 - z});
-                if (dist < width) {
-                    const Real taper = static_cast<Real>(width - dist) / static_cast<Real>(width);
-                    damping_[x * nz + z] = strength * taper * taper;
-                }
-            }
-        }
-    }
 #ifdef WAVESLEUTH_CUDA
     if (gpu) device_ = detail::Device<Real>::create(scheme, execution, damping_, inv_dx2_, inv_dz2_, dt2_);
     if (execution == Execution::cuda && shots) std::vector<Real>().swap(damping_);
