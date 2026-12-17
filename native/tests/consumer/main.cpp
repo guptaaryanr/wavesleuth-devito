@@ -1,5 +1,6 @@
 // Downstream project using only the installed headers and exported target.
 #include <wavesleuth/batch.hpp>
+#include <wavesleuth/adjoint.hpp>
 #include <iostream>
 #include <vector>
 
@@ -39,4 +40,8 @@ int main() {
     const Circle circle{8, 9, 1, 1.5};
     const auto fit = batch.evaluate({&circle, 1}, Metric::l2);
     if (fit.mismatch.at(0) != 0) return 3;
+    ForwardSolver<double> field(config);
+    const std::vector<double> mass(model.size(), 1./(1.5*1.5));
+    const auto inverse = FieldOperator<double>::run(field, {FieldAction::loss_gradient, mass, reference.traces});
+    if (inverse.loss != 0 || inverse.gradient.size() != mass.size()) return 4;
 }

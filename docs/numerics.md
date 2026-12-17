@@ -236,3 +236,98 @@ the agreement checks.
    order four and $1.60\times10^{13}$ at order six. Both passed the
    guard. The true challenge models use order four at $C=0.2380$
    (circle and ellipse) or 0.2473 (mask). Restrict comparisons to orders two and four.
+
+## Derivatives with respect to squared slowness
+
+Throughout a differentiation the acquisition, wavelet, grid, time step,
+damping and set of free wave nodes are fixed. The model is a positive
+array $m=c^{-2}$, independent of the wave state. A hard shape can supply
+an initial field or generate synthetic observations. Its boundary is
+never differentiated. We differentiate the real arithmetic of the
+[implemented update](#survey-convention) at the stored coefficients.
+Floating-point rounding, CFL rejection and clipping a trial model are
+outside this map.
+
+### From perturbation to a discrete tangent
+
+Write $A(m)=m\partial_{tt}+\eta\partial_t-\nabla^2$. Inserting
+$m+h v$ and $u+h z+O(h^2)$ into $A(m)u=s$ with fixed $s$ gives
+$A(m)z=-v\,u_{tt}$. The incident field drives a scattered field
+through a distributed source. Keeping just $h z$ neglects repeated
+scattering by the perturbation, the first Born approximation. The
+initial data for $z$ vanish because both starting planes are fixed.
+At the receivers this gives $F(m+hv)=F(m)+hJ(m)v+O(h^2)$.
+
+To obtain the actual Jacobian, restrict to the free wave nodes and put
+$M=\mathrm{diag}(m)$, $E=k\,\mathrm{diag}(\eta)$, $D=M+E$ and
+$L=L_h$. Let $a_n$ be the sum of the **post-step** source kicks
+$k^2 W_s q_s(nk)/m$ in this gather. If $R$ samples receivers,
+then for $1\le n\le S=N_t-2$,
+
+$$
+u^{n+1}=u^n+D^{-1}[M(u^n-u^{n-1})+k^2Lu^n]+a_n,\qquad
+F(m)_n=R u^{n+1}.
+$$
+
+Differentiate the quotient and the source separately. At fixed input
+states the local derivative times $D$ is the diagonal field
+
+$$
+H_n=(u^n-u^{n-1})-(u^{n+1}-u^n-a_n)-D M^{-1}a_n
+    =(u^n-u^{n-1})-(u^{n+1}-u^n)-E M^{-1}a_n .
+$$
+
+The last correction accounts for differentiating the $1/m$ in each
+sparse kick. Using only a second time difference misses this term
+inside the sponge. Ordered coincident sources each contribute.
+Define $A=I+D^{-1}(M+k^2 L)$ and $B=-D^{-1}M$. The tangent recurrence is
+
+$$
+z^0=z^1=0,\qquad
+z^{n+1}=Az^n+Bz^{n-1}+D^{-1}(H_n\odot v),\qquad
+(Jv)_n=R z^{n+1}.
+$$
+
+Both endpoint trace rows are constant zeros. A fixed nonzero observation
+in either row adds loss but has zero derivative. Simultaneous acquisition
+uses one incident field with all sources. Sequential shots have separate
+fields and form consecutive blocks of $F$.
+
+### Transposing the actual time loop
+
+Use unweighted Euclidean sums over all model entries and over all
+gather, time and receiver entries. These are the coordinates of the
+least-squares problem. Using the energy inner product above would require
+a corresponding conversion of the model gradient. The transpose of
+bilinear sampling adds each residual into the same four nodes with the
+same weights. Duplicated receivers add, including at a source node.
+
+Let $p_n$ be the total cotangent of $z^{n+1}$ for data seed $w$.
+Transposing each path from this state to future observations gives
+$p_n=R^T w_n+A^T p_{n+1}+B^T p_{n+2}$ with
+$p_{S+1}=p_{S+2}=0$. Zero extension is a symmetric stencil restriction.
+At a fixed Dirichlet wall remove the endpoint rows and columns, drop
+source and receiver contributions to those nodes and set the exterior
+second neighbour to the negative of the adjacent interior node. This
+changes a diagonal entry, preserving symmetry on the free subspace.
+Thus $A^T=I+(M+k^2 L)D^{-1}$. The order matters since $L$ generally
+does not commute with $D^{-1}$.
+
+Set $\lambda_n=D^{-1}p_n$ and apply the transpose in descending $n$.
+After this change of variables the verified homogeneous update can be
+reused with reversed state indices,
+
+$$
+\lambda_n=A\lambda_{n+1}+B\lambda_{n+2}+D^{-1}R^Tw_n,\qquad
+J^Tw=\sum_{\mathrm{gathers}}\sum_{n=1}^S H_n\odot\lambda_n .
+$$
+
+This derivation explains the different sparse load, the time alignment
+and the scaling of the adjoint. A plain forward solve in reverse order
+would use the wrong injection and correlation. No initial terms remain
+because $z^0,z^1$ vanish. With $r=F(m)-d_{\rm obs}$, the objective
+$\Phi=\tfrac12 r^Tr$ has gradient $J^Tr$. For fixed diagonal data
+weights $W$, $\Phi_W=\tfrac12\|Wr\|^2$ uses the seed $W^TWr$.
+The native sums use double precision for the loss. Fixing model entries
+projects the resulting gradient onto the variable region. Waves still
+propagate across that region's boundary.

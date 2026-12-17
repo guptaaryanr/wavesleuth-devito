@@ -55,6 +55,7 @@ def backend_capabilities() -> dict[str, dict]:
     capabilities["native"]["operations"].insert(0, "squared_slowness")
     compiled = ()
     circles = False
+    fields = False
     device = {"available": False, "description": "CUDA extension missing or built without CUDA"}
     if found:
         try:
@@ -62,12 +63,18 @@ def backend_capabilities() -> dict[str, dict]:
             if hasattr(module, "Forward32"):
                 compiled = getattr(module, "forward_backends", ("native",))
                 circles = hasattr(module.Forward32, "circles")
+                fields = hasattr(module.Forward32, "loss_gradient")
                 if "cuda" in compiled:
                     device = module.cuda_status()
         except WaveSleuthError as exc:
             device["description"] = str(exc)
     for name in NATIVE_BACKENDS:
         capabilities[name]["forward_compiled"] = name in compiled
+        if fields and name in compiled and name in {"native", "openmp", "cuda"}:
+            capabilities[name]["operations"].extend(["predict_mass", "jvp", "vjp", "loss_gradient"])
+            capabilities[name]["field_storage"] = ["full"] if name == "cuda" else [
+                "full", "selective", "checkpoint", "recompute",
+            ]
         if circles and name in compiled and name in CIRCLE_STRATEGIES.values():
             capabilities[name]["operations"].append("circle_grid")
             capabilities[name]["workloads"] = [s for s, backend in CIRCLE_STRATEGIES.items() if backend == name]

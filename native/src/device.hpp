@@ -1,5 +1,5 @@
 #pragma once
-#include <wavesleuth/acoustic.hpp>
+#include <wavesleuth/adjoint.hpp>
 
 namespace wavesleuth::detail {
 
@@ -36,6 +36,7 @@ public:
                            std::size_t gathers, std::size_t snapshot_values) = 0;
     virtual void prepare(std::span<const T> velocity) = 0;
     virtual void run(std::span<const T> mass, ForwardResult<T>& result) = 0;
+    virtual void differentiate(const FieldRequest<T>&, FieldResult<T>&) = 0;
     virtual void measure(Launch launch, CudaProfile& profile) = 0;
 };
 

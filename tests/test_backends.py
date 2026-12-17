@@ -120,7 +120,7 @@ def test_backend_must_obey_output_contract(world, registered):
 def test_operation_discovery_and_no_fallback(world, monkeypatch, tmp_path):
     capabilities = doctor_report()["backends"]
     assert capabilities["devito"]["operations"] == ["forward"]
-    assert capabilities["native"]["operations"] == ["squared_slowness", "forward"]
+    assert capabilities["native"]["operations"][:2] == ["squared_slowness", "forward"]
     assert capabilities["numpy"]["module_found"]
     preserved = tmp_path / "challenge_summary.json"
     preserved.write_text("preserve me")
@@ -148,6 +148,18 @@ def test_numpy_material_contract():
     for invalid in (v[:, ::-1], v * 0, v * 1e20, v * 1e-20):
         with pytest.raises(ValueError):
             backends.squared_slowness(invalid)
+
+
+@pytest.mark.native
+def test_field_capability_discovery(native):
+    capabilities = doctor_report()["backends"]
+    for name in native.forward_backends:
+        info = capabilities[name]
+        if name in {"native", "openmp", "cuda"}:
+            assert {"predict_mass", "jvp", "vjp", "loss_gradient"} <= set(info["operations"])
+            assert ("checkpoint" in info["field_storage"]) == (name != "cuda")
+        else:
+            assert "field_storage" not in info
 
 
 @pytest.mark.native

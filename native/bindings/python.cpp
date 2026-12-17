@@ -1,4 +1,5 @@
 #include <wavesleuth/acoustic.hpp>
+#include <wavesleuth/adjoint.hpp>
 #include <wavesleuth/batch.hpp>
 
 #include <pybind11/numpy.h>
@@ -26,14 +27,14 @@ template<class Real>
 std::span<const Real> view(const py::array& velocity, Shape2D shape) {
     if (velocity.ndim() != 2 || static_cast<std::size_t>(velocity.shape(0)) != shape.nx ||
         static_cast<std::size_t>(velocity.shape(1)) != shape.nz) {
-        throw py::value_error("velocity must match grid shape (nx, nz)");
+        throw py::value_error("Input field must match grid shape (nx, nz)");
     }
     if (!velocity.dtype().equal(py::dtype::of<Real>())) {
-        throw py::type_error("velocity dtype must match native field precision");
+        throw py::type_error("Field dtype must match native field precision");
     }
     if (!(velocity.flags() & py::array::c_style) ||
         reinterpret_cast<std::uintptr_t>(velocity.data()) % alignof(Real) != 0) {
-        throw py::value_error("velocity must be aligned and C-contiguous");
+        throw py::value_error("Field must be aligned and C-contiguous");
     }
     return {static_cast<const Real*>(velocity.data()), shape.size()};
 }
@@ -226,11 +227,90 @@ void bind_batch(py::module_& module, py::class_<BoundSolver<T>>& forward) {
        py::arg("radius_weight")=0., py::arg("velocity_weight")=0.);
 }
 
+Storage storage_mode(const std::string& name) {
+    if (name == "full") return Storage::full;
+    if (name == "selective") return Storage::selective;
+    if (name == "checkpoint") return Storage::checkpoint;
+    if (name == "recompute") return Storage::recompute;
+    throw py::value_error("Unknown wavefield storage strategy");
+}
+
+template<class T>
+py::object field(BoundSolver<T>& self, FieldAction action, const py::array& m,
+                 const py::array* input, int threads, const std::string& storage = "full",
+                 std::size_t interval = 0, const py::object& active = py::none(),
+                 std::size_t memory = 0, const py::object& weights = py::none()) {
+    const auto& cfg = self.solver.config();
+    const auto shape = cfg.scheme.grid.shape;
+    FieldRequest<T> request{action, view<T>(m, shape)};
+    if (input) request.input = action == FieldAction::jvp
+        ? view<T>(*input, shape) : trace_view(*input, self.solver);
+    if (!weights.is_none()) {
+        if (!py::isinstance<py::array>(weights)) throw py::type_error("Expected NumPy weights");
+        request.weights = trace_view(py::reinterpret_borrow<py::array>(weights), self.solver);
+    }
+    request.options = {storage_mode(storage), interval, memory, threads};
+    if (!active.is_none()) {
+        if (!py::isinstance<py::array>(active)) throw py::type_error("Expected a NumPy active mask");
+        const auto mask = py::reinterpret_borrow<py::array>(active);
+        if (!mask.dtype().equal(py::dtype::of<bool>()) || mask.ndim() != 2 ||
+            mask.shape(0) != m.shape(0) || mask.shape(1) != m.shape(1) ||
+            !(mask.flags() & py::array::c_style))
+            throw py::value_error("Expected C-contiguous Boolean active mask with model shape");
+        request.options.active = {static_cast<const std::uint8_t*>(mask.data()), shape.size()};
+    }
+    FieldResult<T> out;
+    {
+        py::gil_scoped_release release;
+        std::lock_guard lock(self.workspace);
+        out = FieldOperator<T>::run(self.solver, request);
+    }
+    const std::vector<py::ssize_t> grid{m.shape(0), m.shape(1)};
+    const std::vector<py::ssize_t> data{py::ssize_t(self.solver.gathers()), py::ssize_t(cfg.nt),
+                                        py::ssize_t(cfg.acquisition.receivers.size())};
+    if (action == FieldAction::vjp) return take(std::move(out.gradient), grid);
+    if (action != FieldAction::loss_gradient) return take(std::move(out.traces), data);
+    using namespace py::literals;
+    const auto& s = out.stats;
+    const auto stats = py::dict("forward_steps"_a=s.forward_steps, "reverse_steps"_a=s.reverse_steps,
+        "recomputed_steps"_a=s.recomputed_steps, "history_bytes"_a=s.history_bytes,
+        "workspace_bytes"_a=s.workspace_bytes, "interval"_a=s.interval, "workers"_a=s.workers);
+    return py::dict("loss"_a=out.loss, "stats"_a=stats, "gradient"_a=take(std::move(out.gradient), grid),
+                    "residual"_a=take(std::move(out.residual), data), "traces"_a=take(std::move(out.traces), data));
+}
+
+template<class T>
+void bind_fields(py::class_<BoundSolver<T>>& forward) {
+    using Solver = BoundSolver<T>;
+    forward.def("predict_mass", [](Solver& s, const py::array& m, int threads) {
+        return field(s, FieldAction::predict, m, nullptr, threads);
+    }, py::arg("m").noconvert(), py::kw_only(), py::arg("threads")=1,
+       "Predict traces directly from squared slowness.");
+    forward.def("jvp", [](Solver& s, const py::array& m, const py::array& v, int threads) {
+        return field(s, FieldAction::jvp, m, &v, threads);
+    }, py::arg("m").noconvert(), py::arg("v").noconvert(), py::kw_only(), py::arg("threads")=1,
+       "Apply the squared-slowness Jacobian to a model perturbation.");
+    forward.def("vjp", [](Solver& s, const py::array& m, const py::array& w, const std::string& storage,
+                          std::size_t interval, py::object active, int threads, std::size_t memory) {
+        return field(s, FieldAction::vjp, m, &w, threads, storage, interval, active, memory);
+    }, py::arg("m").noconvert(), py::arg("w").noconvert(), py::kw_only(),
+       py::arg("storage")="full", py::arg("interval")=0, py::arg("active")=py::none(),
+       py::arg("threads")=1, py::arg("memory_bytes")=0, "Apply the discrete transpose to receiver data.");
+    forward.def("loss_gradient", [](Solver& s, const py::array& m, const py::array& obs, py::object weights,
+                                    const std::string& storage, std::size_t interval, py::object active,
+                                    int threads, std::size_t memory) {
+        return field(s, FieldAction::loss_gradient, m, &obs, threads, storage, interval, active, memory, weights);
+    }, py::arg("m").noconvert(), py::arg("observed").noconvert(), py::arg("weights")=py::none(),
+       py::kw_only(), py::arg("storage")="full", py::arg("interval")=0, py::arg("active")=py::none(),
+       py::arg("threads")=1, py::arg("memory_bytes")=0, "Evaluate half the squared weighted residual and its gradient.");
+}
+
 template<class Real>
 void bind_solver(py::module_& module, const char* name) {
     using Binding = BoundSolver<Real>;
     py::class_<Binding> forward(module, name);
     bind_batch<Real>(module, forward);
+    bind_fields<Real>(forward);
     forward
         .def(py::init([](std::array<std::size_t, 2> shape, std::array<double, 2> extent,
                          double dt, std::size_t nt, int space_order, double frequency,

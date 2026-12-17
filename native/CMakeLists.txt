@@ -15,7 +15,7 @@ function(wavesleuth_cxx_options target)
     endif()
 endfunction()
 
-add_library(wavesleuth STATIC src/material.cpp src/acoustic.cpp src/cpu.cpp
+add_library(wavesleuth STATIC src/material.cpp src/acoustic.cpp src/adjoint.cpp src/cpu.cpp
     src/batch.cpp src/batch_cpu.cpp)
 add_library(wavesleuth::wavesleuth ALIAS wavesleuth)
 target_compile_features(wavesleuth PUBLIC cxx_std_20)
@@ -58,13 +58,13 @@ if(WAVESLEUTH_BUILD_BENCHMARKS)
 endif()
 
 if(BUILD_TESTING)
-    foreach(test IN ITEMS material acoustic modes pulses cpu batch)
+    foreach(test IN ITEMS material acoustic modes pulses cpu batch adjoint)
         add_executable(wavesleuth_${test} tests/test_${test}.cpp)
         target_link_libraries(wavesleuth_${test} PRIVATE wavesleuth::wavesleuth)
         wavesleuth_cxx_options(wavesleuth_${test})
         add_test(NAME wavesleuth_${test} COMMAND wavesleuth_${test})
     endforeach()
-    set_tests_properties(wavesleuth_cpu wavesleuth_batch PROPERTIES
+    set_tests_properties(wavesleuth_cpu wavesleuth_batch wavesleuth_adjoint PROPERTIES
         ENVIRONMENT "OMP_DYNAMIC=FALSE;OMP_WAIT_POLICY=PASSIVE")
 endif()
 
@@ -95,7 +95,8 @@ if(WAVESLEUTH_ENABLE_CUDA)
         wavesleuth_cxx_options(wavesleuth_test_cuda)
         add_test(NAME wavesleuth_cuda COMMAND wavesleuth_test_cuda)
         add_test(NAME wavesleuth_batch_cuda COMMAND wavesleuth_batch cuda)
-        set_tests_properties(wavesleuth_batch_cuda PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME wavesleuth_adjoint_cuda COMMAND wavesleuth_adjoint cuda)
+        set_tests_properties(wavesleuth_batch_cuda wavesleuth_adjoint_cuda PROPERTIES SKIP_RETURN_CODE 77)
         set_tests_properties(wavesleuth_cuda PROPERTIES SKIP_RETURN_CODE 77
             ENVIRONMENT "OMP_NUM_THREADS=4;OMP_DYNAMIC=FALSE;OMP_WAIT_POLICY=PASSIVE")
         foreach(test IN ITEMS modes pulses)

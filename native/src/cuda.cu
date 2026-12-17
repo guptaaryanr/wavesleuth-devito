@@ -182,7 +182,8 @@ __device__ inline double product_rn(double a, double b) { return __dmul_rn(a, b)
 
 template<int Order, class T, bool Tiled, bool Transposed>
 __device__ __forceinline__ void advance_tile(Parameters<T> p, const T* __restrict__ current,
-                                             T* __restrict__ old, const T* forcing) {
+                                             T* __restrict__ old, const T* forcing,
+                                             const T* previous = nullptr) {
     constexpr unsigned radius = Order / 2;
     const unsigned tz = Transposed ? threadIdx.y : threadIdx.x;
     const unsigned tx = Transposed ? threadIdx.x : threadIdx.y;
@@ -217,7 +218,9 @@ __device__ __forceinline__ void advance_tile(Parameters<T> p, const T* __restric
                     + product_rn(p.iz2, difference<Order>(u, z, p.nz, 1, p.wall));
         const T rhs = forcing ? lap + forcing[i] : lap;
         const T m = p.mass[i];
-        const T value = *u + (m * (*u - old[i]) + product_rn(p.k2, rhs)) / (m + p.k * p.damping[i]);
+        // For a stored trajectory, write a fresh plane and retain u^(n-1).
+        const T before = previous ? previous[i] : old[i];
+        const T value = *u + (m * (*u - before) + product_rn(p.k2, rhs)) / (m + p.k * p.damping[i]);
         old[i] = value;
         p.validate(value);
     }
@@ -355,6 +358,7 @@ public:
     }
 
     void reset() override { resident_ = false; }
+    void differentiate(const FieldRequest<T>& request, FieldResult<T>& result) override;
 
     void advance(std::span<const T> mass, std::span<const T> previous,
                  std::span<const T> current, std::span<const T> forcing,
@@ -503,6 +507,7 @@ public:
         if (bad) throw std::overflow_error("Nonfinite CUDA wavefield or acquisition");
     }
 };
+#include "adjoint_cuda.cuh"
 #include "batch_cuda.cuh"
 }  // namespace
 
