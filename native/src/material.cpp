@@ -20,35 +20,44 @@ std::size_t Shape2D::size() const {
     return nx * nz;
 }
 
-void squared_slowness(Shape2D shape, std::span<const float> velocity, std::span<float> output) {
+template<class Real>
+static void convert_field(Shape2D shape, std::span<const Real> velocity, std::span<Real> output) {
     const auto count = shape.size();
     if (velocity.size() != count || output.size() != count) {
         throw std::invalid_argument("Velocity and output sizes must both equal nx * nz");
     }
     // std::less gives a total order even for pointers to different allocations.
-    const std::less<const float*> before;
+    const std::less<const Real*> before;
     if (before(velocity.data(), output.data() + count) &&
         before(output.data(), velocity.data() + count)) {
         throw std::invalid_argument("Velocity and output buffers must not overlap");
     }
 
     // Validate the entire field before writing, without allocating a scratch field.
-    for (const float v : velocity) {
-        if (!std::isfinite(v) || v <= 0.0F) {
+    for (const Real v : velocity) {
+        if (!std::isfinite(v) || v <= Real{0}) {
             throw std::invalid_argument("Velocity must be finite and positive");
         }
-        const float square = v * v;
-        if (!std::isfinite(square) || square == 0.0F) {
-            throw std::invalid_argument("Squared velocity is outside the positive float32 range");
+        const Real square = v * v;
+        if (!std::isfinite(square) || square == Real{0}) {
+            throw std::invalid_argument("Squared velocity is outside the positive field range");
         }
-        const float m = 1.0F / square;
-        if (!std::isfinite(m) || m <= 0.0F) {
-            throw std::invalid_argument("Squared slowness is outside the positive float32 range");
+        const Real m = Real{1} / square;
+        if (!std::isfinite(m) || m <= Real{0}) {
+            throw std::invalid_argument("Squared slowness is outside the positive field range");
         }
     }
     for (std::size_t i = 0; i < count; ++i) {
-        output[i] = 1.0F / (velocity[i] * velocity[i]);
+        output[i] = Real{1} / (velocity[i] * velocity[i]);
     }
+}
+
+void squared_slowness(Shape2D shape, std::span<const float> velocity, std::span<float> output) {
+    convert_field(shape, velocity, output);
+}
+
+void squared_slowness(Shape2D shape, std::span<const double> velocity, std::span<double> output) {
+    convert_field(shape, velocity, output);
 }
 
 }  // namespace wavesleuth
