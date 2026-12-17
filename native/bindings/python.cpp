@@ -19,6 +19,8 @@
 
 namespace py = pybind11;
 
+void bind_krylov(py::module_& module);
+
 namespace {
 
 using namespace wavesleuth;
@@ -373,4 +375,5 @@ PYBIND11_MODULE(wavesleuth_native, module) {
                "Return a new squared slowness field from a borrowed float32 (nx, nz) array.");
     bind_solver<float>(module, "Forward32");
     bind_solver<double>(module, "Forward64");
+    bind_krylov(module);
 }

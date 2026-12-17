@@ -16,7 +16,7 @@ function(wavesleuth_cxx_options target)
 endfunction()
 
 add_library(wavesleuth STATIC src/material.cpp src/acoustic.cpp src/adjoint.cpp src/cpu.cpp
-    src/batch.cpp src/batch_cpu.cpp)
+    src/batch.cpp src/batch_cpu.cpp src/krylov.cpp)
 add_library(wavesleuth::wavesleuth ALIAS wavesleuth)
 target_compile_features(wavesleuth PUBLIC cxx_std_20)
 target_include_directories(wavesleuth PUBLIC
@@ -58,13 +58,13 @@ if(WAVESLEUTH_BUILD_BENCHMARKS)
 endif()
 
 if(BUILD_TESTING)
-    foreach(test IN ITEMS material acoustic modes pulses cpu batch adjoint)
+    foreach(test IN ITEMS material acoustic modes pulses cpu batch adjoint krylov)
         add_executable(wavesleuth_${test} tests/test_${test}.cpp)
         target_link_libraries(wavesleuth_${test} PRIVATE wavesleuth::wavesleuth)
         wavesleuth_cxx_options(wavesleuth_${test})
         add_test(NAME wavesleuth_${test} COMMAND wavesleuth_${test})
     endforeach()
-    set_tests_properties(wavesleuth_cpu wavesleuth_batch wavesleuth_adjoint PROPERTIES
+    set_tests_properties(wavesleuth_cpu wavesleuth_batch wavesleuth_adjoint wavesleuth_krylov PROPERTIES
         ENVIRONMENT "OMP_DYNAMIC=FALSE;OMP_WAIT_POLICY=PASSIVE")
 endif()
 
@@ -114,7 +114,7 @@ if(WAVESLEUTH_BUILD_PYTHON)
     execute_process(COMMAND "${Python_EXECUTABLE}" -m pybind11 --cmakedir
         OUTPUT_VARIABLE pybind11_hint OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
     find_package(pybind11 2.13 CONFIG REQUIRED HINTS "${pybind11_hint}")
-    pybind11_add_module(wavesleuth_native NO_EXTRAS bindings/python.cpp)
+    pybind11_add_module(wavesleuth_native NO_EXTRAS bindings/python.cpp bindings/krylov.cpp)
     target_link_libraries(wavesleuth_native PRIVATE wavesleuth::wavesleuth)
     wavesleuth_cxx_options(wavesleuth_native)
     install(TARGETS wavesleuth_native LIBRARY DESTINATION . COMPONENT python EXCLUDE_FROM_ALL)

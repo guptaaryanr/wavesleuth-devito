@@ -993,3 +993,101 @@ for mode in native openmp cuda; do
   python -m benchmarks.inversion.verify_derivatives --execution "$mode" > "runs/benchmarks/derivatives-$mode.csv"
 done
 ```
+
+## Krylov convergence and rounding
+
+The [native checks](../native/tests/test_krylov.cpp) solve the SPD
+system with rows $(4,1),(1,3)$ and right hand side $(1,2)$.
+CG and Jacobi PCG both recover $(1,7)/11$ in two steps in both
+precisions. Zero loads, absolute and relative thresholds, zero and one
+step budgets, invalid curvature and a negative inverse preconditioner
+exercise all early exits except stagnation. The [Python tests](../tests/test_krylov.py)
+also check random shifted Gram matrices against a double LAPACK solve,
+monotone energy decrease and the first five search directions'
+$A$-orthogonality. The dense interface saves directions and iterates
+only on request. Wave solves use the [same solver](../native/src/krylov.cpp)
+with a callable for each operator and scalar convergence history.
+
+**Why check the residual again?** With rows $(6,1),(1,1)$ and load
+$(1,2)$, asking FP32 for relative tolerance $10^{-13}$ produced a
+recursive residual below target after four updates. Reapplying the
+operator triggered a restart. At update six the recursive norm reached
+zero, yet $x$ no longer changed and $\|b-Ax\|_2$ was $2.67\times10^{-7}$.
+The solver reported stagnation. The [derivation and stopping rule](numerics.md#conjugate-gradients)
+explain the distinction.
+
+### Effect of the spectrum
+
+The [experiment](../benchmarks/inversion/krylov.py) rotates geometric
+spectra by one seeded orthogonal matrix on 64 unknowns. A fourth case
+scales both sides of a mild SPD matrix by a diagonal ranging from 1
+to 100. Every solver sees the same rounded matrix and right hand side
+for its precision. Limit both iterative methods to 500 steps with zero
+absolute tolerance and a relative threshold of $10^{-10}$ in FP64 or
+$2\times10^{-5}$ in FP32. The [results](../benchmarks/results/inversion/krylov.csv)
+distinguish the recursive norm, the native check in field precision and
+an external FP64 residual. All three are relative to $\|b\|_2$.
+Solution error is relative to an FP64 direct solve of the stored system.
+
+| System | FP64 CG steps | FP64 Jacobi steps | FP32 CG steps | FP32 Jacobi steps | FP64 CG solution error |
+|---|---:|---:|---:|---:|---:|
+| Rotated, $\kappa=10$ | 33 | 33 | 17 | 17 | 9.79e−11 |
+| Rotated, $\kappa=10^3$ | 141 | 137 | 123 | 118 | 7.01e−12 |
+| Rotated, $\kappa=10^5$ | 359 | 366 | 500 (limit) | 500 (limit) | 7.97e−12 |
+| Scaled | 217 | 20 | 278 | 11 | 4.79e−13 |
+
+The [sampled history](../benchmarks/results/inversion/krylov-history.csv)
+measures drift $\|r_k-(b-Ax_k)\|_2/\|b\|_2$ and the largest absolute
+$A$-cosine between the current direction and any earlier one. For CG
+at $\kappa=10^5$, by step 16 this cosine reached 0.512 in FP32 versus
+$5.78\times10^{-9}$ in FP64. By step 64 it reached 0.772 even in
+FP64. Loss of conjugacy explains why the exact 64-step guarantee fails.
+The FP32 Jacobi run ended with recursive relative norm 0.00154,
+external norm 0.00346 and drift 0.00257. SciPy CG also exhausted both
+FP32 budgets on that system. At $\kappa=10^3$, both native FP32 runs
+restarted once. SciPy reported convergence with Jacobi but the external
+residual was $2.76\times10^{-5}$, above the requested tolerance.
+
+For the scaled FP64 system, diagonal preconditioning reduced the
+spectral condition number from 12,272 to 2.97 and the median native
+time from 439 to 48 µs. For the last rotated FP64 system it left
+$\kappa$ above 90,000 and increased iterations. Native and SciPy CG
+took 776 and 4,010 µs there without preconditioning, while NumPy's
+direct solve took 23 µs. These timings cover Python calls with the
+matrix already supplied. Native calls include symmetry checks and
+the final residual. SciPy's Jacobi calls include constructing a
+diagonal sparse matrix. Count SciPy iterations in a separate callback
+run. Neither timing includes diagnostic iterate capture. A direct solve
+is attractive on these tiny dense problems. Forming a dense wave
+Jacobian would incur a separate cost absent from this comparison.
+
+### CPU reductions
+
+The [inner products](../benchmarks/results/inversion/dot.csv) use fixed
+blocks of 4,096 entries, SIMD within blocks, static OpenMP scheduling
+and an ordered sum of block totals. The number of workers is bounded
+by the number of blocks. For 4,093 FP64 entries both native limits
+use one thread and take about 3.3 µs versus 0.97 µs for NumPy. For
+4,194,307 FP64 entries the useful input rates were 20.3 GB/s with
+one native worker, 31.5 with four and 24.6 with single-thread NumPy.
+Count both input arrays once per call. This includes Python and
+synchronisation costs and does not measure physical memory traffic.
+FP32 inputs have different accumulation precision. Against a double
+BLAS dot, absolute errors divided by the product of input norms stayed
+below $2.1\times10^{-17}$ for the native double accumulator and
+$3.7\times10^{-9}$ for NumPy's single precision call.
+
+Use the [OpenMP Release build](build.md#native-python-openmp-and-cuda)
+on the [measurement host](performance.md#measurement-host-and-calibration).
+Timings report five samples after one warm-up. For the reductions each
+sample averages the number of calls recorded in the CSV. SciPy is
+needed only for the benchmark.
+
+```bash
+python -m pip install -c benchmarks/constraints.txt scipy==1.18.1
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4 OMP_DYNAMIC=false
+export OMP_PLACES=threads OMP_PROC_BIND=spread GOMP_SPINCOUNT=1000
+unset OMP_WAIT_POLICY OMP_THREAD_LIMIT
+python -m pytest -q tests/test_krylov.py
+python benchmarks/inversion/krylov.py --out-dir runs/benchmarks/krylov
+```
