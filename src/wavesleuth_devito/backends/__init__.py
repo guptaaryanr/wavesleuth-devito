@@ -78,6 +78,8 @@ def backend_capabilities() -> dict[str, dict]:
             capabilities[name]["operations"].extend(["predict_mass", "jvp", "vjp", "loss_gradient"])
             if changes:
                 capabilities[name]["operations"].extend(["normal", "solve_change"])
+                if hasattr(module.Forward32, "solve_normal"):
+                    capabilities[name]["operations"].append("solve_normal")
             if diffusion:
                 capabilities[name]["operations"].append("diffusion")
             capabilities[name]["field_storage"] = ["full"] if name == "cuda" else [

@@ -440,6 +440,18 @@ void finish(const FieldRequest<T>& r, FieldResult<T>& out) {
 }  // namespace
 
 template<class T>
+void FieldOperator<T>::check_reverse(const ForwardSolver<T>& solver, std::span<const T> mass,
+                                     const ReverseOptions& options) {
+    require(!solver.sources_.empty() && !solver.receivers_.empty() &&
+            solver.wavelet_.size() == solver.config_.nt, "Invalid field survey");
+    require(solver.execution_ == Execution::reference || solver.execution_ == Execution::openmp ||
+            solver.execution_ == Execution::cuda, "Unsupported field backend");
+    require(solver.execution_ != Execution::cuda || options.storage == Storage::full,
+            "CUDA derivatives require full storage");
+    validate(solver.config_, FieldRequest<T>{FieldAction::vjp, mass, {}, {}, options}, 0);
+}
+
+template<class T>
 FieldResult<T> FieldOperator<T>::run(ForwardSolver<T>& solver, const FieldRequest<T>& r) {
     const auto& cfg = solver.config_;
     const auto& s = solver.stepper_;

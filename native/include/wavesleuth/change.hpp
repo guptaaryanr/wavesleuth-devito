@@ -13,6 +13,10 @@ struct ChangeProblem {
     T smoothness{}, magnitude{};      // lambda >= 0, mu > 0
     std::span<const T> diffusivity{};  // empty for uniform unit weights
     ReverseOptions wave{};            // active cells, shot storage and thread limit
+    // W = diag(observed) - U^T diag(attenuation) U in flattened trace order.
+    std::span<const std::uint8_t> observed{};  // empty means every sample
+    std::span<const T> nuisance{};             // orthonormal rows U, zero where missing
+    std::span<const T> attenuation{};          // one value in [0,1] per row
 };
 
 struct ChangeStats {
@@ -23,7 +27,7 @@ struct ChangeStats {
 template<class T>
 struct ChangeResult {
     CGResult<T> solve;
-    std::vector<T> predicted;  // modelled change in receiver traces
+    std::vector<T> predicted;  // raw modelled change, empty for a model-space RHS
     ChangeStats stats;
 };
 
@@ -36,6 +40,10 @@ struct ChangeOperator {
     static ChangeResult<T> solve(ForwardSolver<T>& solver, const ChangeProblem<T>& problem,
                                  std::span<const T> data, CGOptions options,
                                  Preconditioner preconditioner = Preconditioner::none);
+    // Invert the same normal operator on a full model grid projected to active cells.
+    static ChangeResult<T> solve_normal(ForwardSolver<T>& solver, const ChangeProblem<T>& problem,
+                                        std::span<const T> rhs, CGOptions options,
+                                        Preconditioner preconditioner = Preconditioner::none);
 };
 
 extern template struct ChangeOperator<float>;

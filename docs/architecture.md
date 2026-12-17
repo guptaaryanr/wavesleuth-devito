@@ -170,6 +170,24 @@ vectors stay on the host. The wave memory limit applies to each wave
 action. It excludes model vectors, traces, two face grids and the
 optional reciprocal diagonal.
 
+`normal`, `solve_change` and `solve_normal` accept three optional
+arguments for [profiling nuisance parameters](numerics.md#separating-acquisition-errors-from-material-changes).
+Pass a Boolean `observed` array in gather, time, receiver order.
+Supply `nuisance` with a leading rank axis and `attenuation` of
+that length together, both in the solver precision. The native
+interface requires finite fillers for missing data. It checks
+orthogonality and zero support on missing samples once per call.
+For $N$ samples and rank $r$, checking the basis costs $O(Nr^2)$.
+Each application costs $O(Nr)$ beyond the mask and uses one host
+trace buffer plus $r$ coefficients. On CUDA the wave actions still
+run on device. The C++ host applies the metric between them.
+
+`solve_normal(m, rhs, **settings)` accepts a grid, projects it onto
+the active cells and returns the solution as `x` with the same CG
+diagnostics. No extra propagation is needed to form a load or
+prediction. This supports resolution analysis without building a
+dense covariance matrix.
+
 For the [prior alone](../native/include/wavesleuth/diffusion.hpp),
 `Diffusion32` and `Diffusion64` own the harmonic face weights. Use
 `apply` for the stencil, `assemble` to save fixed compressed sparse rows

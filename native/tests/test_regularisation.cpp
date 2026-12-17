@@ -61,6 +61,32 @@ void one_update() {
     const auto zero = Op::solve(solver, problem, data, {});
     if (zero.solve.applications || zero.solve.true_residual != 0 || norm<T>(zero.solve.x))
         throw std::runtime_error("Constant endpoint traces influenced estimate");
+
+    // Halving the weight on the single informative trace sample gives
+    // H = (1/2)(1/4)^2 + 3/16 = 7/32 and b = -1/8.
+    const std::vector<std::uint8_t> observed{0, 1, 0};
+    const std::vector<T> basis{0, 1, 0};
+    std::vector<T> attenuation{T{.5}};
+    problem.observed = observed;
+    problem.nuisance = basis;
+    problem.attenuation = attenuation;
+    data[1] = 1;
+    const auto partial = Op::solve(solver, problem, data, {});
+    const auto probe = Op::solve_normal(solver, problem, x, {});
+    if (Op::normal(solver, problem, x)[12] != T{.21875} ||
+        partial.solve.x[12] != T{-4}/7 || probe.solve.x[12] != T{32}/7 ||
+        !probe.predicted.empty() || probe.stats.vjp_calls != probe.solve.applications ||
+        probe.stats.jvp_calls != probe.solve.applications)
+        throw std::runtime_error("Incorrect profiled normal equation");
+
+    attenuation[0] = 1;
+    const auto hidden = Op::solve(solver, problem, data, {});
+    if (hidden.solve.applications || norm<T>(hidden.solve.x) || Op::normal(solver, problem, x)[12] != T{.1875})
+        throw std::runtime_error("Projected sample contributed information");
+    problem.nuisance = {};
+    try { Op::solve_normal(solver, problem, x, {}); }
+    catch (const std::invalid_argument&) { return; }
+    throw std::runtime_error("Accepted mismatched attenuation and nuisance basis");
 }
 }  // namespace
 

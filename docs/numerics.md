@@ -536,3 +536,79 @@ preconditioners omit data curvature, so their usefulness depends on
 the relative strengths of the data and prior. An inner CG solve stopped
 by tolerance would generally depend nonlinearly on its right-hand side
 and would not satisfy the fixed-map assumption of ordinary PCG.
+
+## Separating acquisition errors from material changes
+
+Write $d=JPx+B\theta+\epsilon$ for a repeat survey, with $B$ the
+linearised response to instrumentation changes. Let $M$ be the
+diagonal mask of samples available at both epochs. Missing samples
+carry zero weight in the fit, even when the predicted trace there
+is nonzero. For example, a common positive delay of $\theta_t$
+sample intervals changes a smooth baseline trace $f(t)$ by
+$-\theta_t k f'(t)$ to first order, where $k$ is the sampling interval.
+A fractional gain $\theta_g$ contributes $\theta_g f(t)$. A travel
+time change in the medium can have almost the same trace signature.
+
+After subtracting any external calibration, minimise jointly over
+$x$ and remaining nuisance parameters $\theta$,
+
+$$
+\tfrac12\|M(d-JPx-B\theta)\|^2+
+\tfrac12\theta^T C\theta+\tfrac12 x^TRx,
+\qquad R=P^T(\lambda L+\mu I)P.
+$$
+
+For $e=d-JPx$, stationarity in $\theta$ gives
+$(B^TMB+C)\hat\theta=B^TMe$. Eliminate $\hat\theta$ to obtain a data
+term $\frac12 e^T W e$ with
+
+$$
+W=M-MB(B^TMB+C)^\dagger B^TM,\qquad
+H=P^T J^T W JP+R,\qquad H\hat x=P^T J^T W d.
+$$
+
+For a positive definite penalty $C$, factor
+$MB C^{-1/2}=U^T\operatorname{diag}(s_i)V^T$ using only nonzero
+singular values. Then $W=M-U^T\operatorname{diag}(a_i)U$ with
+$a_i=s_i^2/(1+s_i^2)$. Equivalently use $a_i=s_i^2/(s_i^2+\gamma)$
+for singular values of $MB$ and $C=\gamma I$. Scaling columns
+requires adjusting their penalties to preserve the same problem.
+For unpenalised nuisance fitting, project out the resolved range of
+$MB$ with $a_i=1$. Use the pseudoinverse to choose the minimum norm
+solution if the nuisance coefficients are ambiguous. Always form this
+range **after** masking. Restricting a previously computed basis to
+surviving samples generally destroys orthonormality.
+
+The rows of $U$ are orthonormal and vanish on missing coordinates.
+Consequently $W$ is symmetric, with eigenvalues $0$ on missing data,
+$1-a_i$ on nuisance modes, and $1$ on remaining observed directions.
+The native [change operator](../native/src/change.cpp) applies $W$
+once to each trace vector before the transpose. Applying it twice
+would square the partial weights. Only the trace mask, basis rows and
+attenuation vector need be supplied. The reported prediction is the
+physical response $JP\hat x$ before masking or nuisance correction.
+The same operator supports a model right-hand side via `solve_normal`,
+which returns $PH^{-1}P^Tf$ for probe field $f$, to solver tolerance.
+If every observation is missing, $H=R$ and the recovered change is
+zero solely because of the prior.
+
+For any physical direction $v$ with observed signature $y=MJPv\ne0$,
+the fraction of data curvature removed is
+$\sum_i a_i(U_i y)^2/\|y\|^2$. At full projection this is the squared
+cosine of the angle to the nuisance subspace. A value of one makes
+this direction invisible even with perfect measurements. A positive
+$\mu$ still guarantees uniqueness of the penalised solution in exact
+arithmetic. It supplies no missing physical information. Finite
+precision also limits how accurately a projection can cancel a
+nearly coincident signature.
+
+In the [one-cell test](../native/tests/test_regularisation.cpp),
+the single informative trace sample has $J=-1/4$, $d=1$ and the
+prior contributes $R=3/16$. Attenuating this mode by $1/2$ gives
+$H=7/32$ and $b=-1/8$, so the fitted change is $-4/7$ and a unit
+model probe returns $32/7$. Full projection removes all data
+curvature. The [rectangular comparison](../tests/test_observation_operator.py)
+checks a larger case with a missing receiver, sample gaps and three
+dependent nuisance columns. It differences nonlinear forward runs,
+keeps all three columns in a joint least-squares problem and checks
+the reduced product, both solves and the unweighted prediction.

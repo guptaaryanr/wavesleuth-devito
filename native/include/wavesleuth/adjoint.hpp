@@ -46,6 +46,10 @@ template<class T>
 class FieldOperator {
 public:
     static FieldResult<T> run(ForwardSolver<T>& solver, const FieldRequest<T>& request);
+    // Validate a model and reverse settings without running a shot. Workspace
+    // limits are checked on actual wave calls, including device allocations.
+    static void check_reverse(const ForwardSolver<T>& solver, std::span<const T> mass,
+                              const ReverseOptions& options);
 };
 
 extern template class FieldOperator<float>;

@@ -157,7 +157,7 @@ def test_field_capability_discovery(native):
         info = capabilities[name]
         if name in {"native", "openmp", "cuda"}:
             assert {"predict_mass", "jvp", "vjp", "loss_gradient"} <= set(info["operations"])
-            assert {"normal", "solve_change", "diffusion"} <= set(info["operations"])
+            assert {"normal", "solve_change", "solve_normal", "diffusion"} <= set(info["operations"])
             assert ("checkpoint" in info["field_storage"]) == (name != "cuda")
         else:
             assert "field_storage" not in info

@@ -8,10 +8,12 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -290,16 +292,46 @@ void bind_fields(py::class_<BoundSolver<T>>& forward) {
        py::arg("threads")=1, py::arg("memory_bytes")=0, "Evaluate half the squared weighted residual and its gradient.");
 }
 
+template<class T, class Dtype = T>
+std::span<const T> measurement_view(const py::object& input, std::initializer_list<std::size_t> dimensions) {
+    if (!py::isinstance<py::array>(input)) throw py::type_error("Expected a NumPy array for the trace metric");
+    const auto a = py::reinterpret_borrow<py::array>(input);
+    if (!a.dtype().equal(py::dtype::of<Dtype>())) throw py::type_error("Incorrect trace metric dtype");
+    if (!(a.flags() & py::array::c_style) || reinterpret_cast<std::uintptr_t>(a.data()) % alignof(T))
+        throw py::value_error("Expected C-contiguous aligned trace metric arrays");
+    if (std::size_t(a.ndim()) != dimensions.size() ||
+        !std::equal(dimensions.begin(), dimensions.end(), a.shape(),
+                    [](std::size_t n, py::ssize_t actual) { return n == std::size_t(actual); }))
+        throw py::value_error("Trace metric dimensions differ from the survey or basis rank");
+    return {static_cast<const T*>(a.data()), std::size_t(a.size())};
+}
+
 template<class T>
 ChangeProblem<T> change_problem(BoundSolver<T>& s, const py::array& m, T smoothness, T magnitude,
                                 const py::object& d, const py::object& active, int threads,
-                                const std::string& storage, std::size_t interval, std::size_t memory) {
-    const auto shape = s.solver.config().scheme.grid.shape;
+                                const std::string& storage, std::size_t interval, std::size_t memory,
+                                const py::object& observed, const py::object& nuisance,
+                                const py::object& attenuation) {
+    const auto& cfg = s.solver.config();
+    const auto shape = cfg.scheme.grid.shape;
     ChangeProblem<T> p{view<T>(m, shape), smoothness, magnitude};
     p.wave = {storage_mode(storage), interval, memory, threads, active_view(active, shape)};
     if (!d.is_none()) {
         if (!py::isinstance<py::array>(d)) throw py::type_error("Expected a diffusivity grid");
         p.diffusivity = view<T>(py::reinterpret_borrow<py::array>(d), shape);
+    }
+    const auto ng = s.solver.gathers(), nr = cfg.acquisition.receivers.size();
+    if (!observed.is_none())
+        p.observed = measurement_view<std::uint8_t, bool>(observed, {ng, cfg.nt, nr});
+    if (nuisance.is_none() != attenuation.is_none())
+        throw py::value_error("Supply both nuisance rows and attenuation");
+    if (!nuisance.is_none()) {
+        if (!py::isinstance<py::array>(nuisance)) throw py::type_error("Expected a NumPy nuisance basis");
+        const auto rows = py::reinterpret_borrow<py::array>(nuisance);
+        if (rows.ndim() != 4) throw py::value_error("Expected (rank,gather,time,receiver) nuisance basis");
+        const auto rank = std::size_t(rows.shape(0));
+        p.nuisance = measurement_view<T>(rows, {rank, ng, cfg.nt, nr});
+        p.attenuation = measurement_view<T>(attenuation, {rank});
     }
     return p;
 }
@@ -309,8 +341,10 @@ void bind_changes(py::class_<BoundSolver<T>>& forward) {
     using Solver = BoundSolver<T>;
     forward.def("normal", [](Solver& s, const py::array& m, const py::array& v, T smoothness,
                              T magnitude, py::object d, py::object active, int threads,
-                             const std::string& storage, std::size_t interval, std::size_t memory) {
-        const auto p = change_problem(s, m, smoothness, magnitude, d, active, threads, storage, interval, memory);
+                             const std::string& storage, std::size_t interval, std::size_t memory,
+                             py::object observed, py::object nuisance, py::object attenuation) {
+        const auto p = change_problem(s, m, smoothness, magnitude, d, active, threads, storage,
+                                      interval, memory, observed, nuisance, attenuation);
         const auto x = view<T>(v, s.solver.config().scheme.grid.shape);
         std::vector<T> y;
         {
@@ -322,40 +356,53 @@ void bind_changes(py::class_<BoundSolver<T>>& forward) {
     }, py::arg("m").noconvert(), py::arg("v").noconvert(), py::kw_only(),
        py::arg("smoothness"), py::arg("magnitude"), py::arg("diffusivity")=py::none(),
        py::arg("active")=py::none(), py::arg("threads")=1, py::arg("storage")="full",
-       py::arg("interval")=0, py::arg("memory_bytes")=0, "Apply the regularised normal operator.");
-    forward.def("solve_change", [](Solver& s, const py::array& m, const py::array& data, T smoothness,
-                                   T magnitude, py::object d, py::object active, int threads,
-                                   const std::string& storage, std::size_t interval, std::size_t memory,
-                                   const std::string& preconditioner, std::size_t limit, double rtol, double atol) {
-        const auto p = change_problem(s, m, smoothness, magnitude, d, active, threads, storage, interval, memory);
-        const auto traces = trace_view(data, s.solver);
-        auto kind = Preconditioner::none;
-        if (preconditioner == "jacobi") kind = Preconditioner::jacobi;
-        else if (preconditioner == "ssor") kind = Preconditioner::ssor;
-        else if (preconditioner != "none") throw py::value_error("Unknown change preconditioner");
-        ChangeResult<T> result;
-        {
-            py::gil_scoped_release release;
-            std::lock_guard lock(s.workspace);
-            result = ChangeOperator<T>::solve(s.solver, p, traces, {limit, rtol, atol, threads}, kind);
-        }
-        using namespace py::literals;
-        const auto& w = result.stats;
-        auto stats = py::dict("jvp_calls"_a=w.jvp_calls, "vjp_calls"_a=w.vjp_calls,
-            "preconditioner_bytes"_a=w.preconditioner_bytes, "wave_workspace_bytes"_a=w.wave_workspace_bytes,
-            "jvp_seconds"_a=w.jvp_seconds, "vjp_seconds"_a=w.vjp_seconds,
-            "setup_seconds"_a=w.setup_seconds, "apply_seconds"_a=w.apply_seconds);
-        auto& r = result.solve;
-        return py::dict("delta_mass"_a=take(std::move(r.x), {m.shape(0), m.shape(1)}),
-            "predicted"_a=take(std::move(result.predicted), {data.shape(0), data.shape(1), data.shape(2)}),
-            "residuals"_a=r.residuals, "true_residual"_a=r.true_residual, "status"_a=r.status,
-            "applications"_a=r.applications, "restarts"_a=r.restarts, "stats"_a=stats);
-    }, py::arg("m").noconvert(), py::arg("delta_data").noconvert(), py::kw_only(),
-       py::arg("smoothness"), py::arg("magnitude"), py::arg("diffusivity")=py::none(),
-       py::arg("active")=py::none(), py::arg("threads")=1, py::arg("storage")="full",
-       py::arg("interval")=0, py::arg("memory_bytes")=0, py::arg("preconditioner")="none",
-       py::arg("max_iterations")=30, py::arg("rtol")=1.e-6, py::arg("atol")=0.,
-       "Solve the linearised change problem with CG or PCG.");
+       py::arg("interval")=0, py::arg("memory_bytes")=0, py::arg("observed")=py::none(),
+       py::arg("nuisance")=py::none(), py::arg("attenuation")=py::none(),
+       "Apply the normal operator with optional missing samples and nuisance attenuation.");
+    for (bool model_rhs : {false, true}) {
+        auto solve = [model_rhs](Solver& s, const py::array& m, const py::array& data, T smoothness,
+                                 T magnitude, py::object d, py::object active, int threads,
+                                 const std::string& storage, std::size_t interval, std::size_t memory,
+                                 const std::string& preconditioner, std::size_t limit, double rtol, double atol,
+                                 py::object observed, py::object nuisance, py::object attenuation) {
+            const auto p = change_problem(s, m, smoothness, magnitude, d, active, threads, storage,
+                                          interval, memory, observed, nuisance, attenuation);
+            const auto rhs = model_rhs ? view<T>(data, s.solver.config().scheme.grid.shape) : trace_view(data, s.solver);
+            auto kind = Preconditioner::none;
+            if (preconditioner == "jacobi") kind = Preconditioner::jacobi;
+            else if (preconditioner == "ssor") kind = Preconditioner::ssor;
+            else if (preconditioner != "none") throw py::value_error("Unknown change preconditioner");
+            ChangeResult<T> result;
+            {
+                py::gil_scoped_release release;
+                std::lock_guard lock(s.workspace);
+                const auto run = model_rhs ? ChangeOperator<T>::solve_normal : ChangeOperator<T>::solve;
+                result = run(s.solver, p, rhs, {limit, rtol, atol, threads}, kind);
+            }
+            using namespace py::literals;
+            const auto& w = result.stats;
+            auto stats = py::dict("jvp_calls"_a=w.jvp_calls, "vjp_calls"_a=w.vjp_calls,
+                "preconditioner_bytes"_a=w.preconditioner_bytes, "wave_workspace_bytes"_a=w.wave_workspace_bytes,
+                "jvp_seconds"_a=w.jvp_seconds, "vjp_seconds"_a=w.vjp_seconds,
+                "setup_seconds"_a=w.setup_seconds, "apply_seconds"_a=w.apply_seconds);
+            auto& r = result.solve;
+            auto output = py::dict("residuals"_a=r.residuals, "true_residual"_a=r.true_residual, "status"_a=r.status,
+                "applications"_a=r.applications, "restarts"_a=r.restarts, "stats"_a=stats);
+            output[model_rhs ? "x" : "delta_mass"] = take(std::move(r.x), {m.shape(0), m.shape(1)});
+            if (!model_rhs)
+                output["predicted"] = take(std::move(result.predicted), {data.shape(0), data.shape(1), data.shape(2)});
+            return output;
+        };
+        forward.def(model_rhs ? "solve_normal" : "solve_change", solve,
+            py::arg("m").noconvert(), py::arg(model_rhs ? "rhs" : "delta_data").noconvert(), py::kw_only(),
+            py::arg("smoothness"), py::arg("magnitude"), py::arg("diffusivity")=py::none(),
+            py::arg("active")=py::none(), py::arg("threads")=1, py::arg("storage")="full",
+            py::arg("interval")=0, py::arg("memory_bytes")=0, py::arg("preconditioner")="none",
+            py::arg("max_iterations")=30, py::arg("rtol")=1.e-6, py::arg("atol")=0.,
+            py::arg("observed")=py::none(), py::arg("nuisance")=py::none(), py::arg("attenuation")=py::none(),
+            model_rhs ? "Solve the regularised normal system for a projected model-space right hand side."
+                      : "Solve the linearised change problem with CG or PCG.");
+    }
 }
 
 template<class Real>
