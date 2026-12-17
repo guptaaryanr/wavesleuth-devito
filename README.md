@@ -20,6 +20,12 @@ The native solver computes derivatives without forming the Jacobian.
 Its [discrete adjoint](docs/numerics.md#derivatives-with-respect-to-squared-slowness)
 is checked against [independent small matrices](docs/verification.md#discrete-jacobian-and-gradient).
 
+With [two surveys of the same region](docs/inversion.md#recover-a-change-between-surveys),
+`invert-change` fits a signed change in squared slowness. It combines
+the tangent and adjoint with a spatial penalty and solves the resulting
+system by conjugate gradients. The [solver checks](docs/verification.md#conditioning-of-a-measured-change)
+show how an accurate solve can still miss part of the change.
+
 ## What the experiments show
 
 All seven named problems produced the same winning geometry or mask
@@ -34,6 +40,11 @@ RMSE from 0.04119 to 0.00529 in 16 updates. Limited angles gave a
 similar reduction in receiver loss but left 4.6 times the speed error.
 The [recovered fields and held-out traces](docs/inversion.md#how-well-do-the-recovered-fields-predict-new-observations)
 show what the original measurements missed.
+
+In a [noisy two-feature experiment](docs/inversion.md#comparing-change-reconstructions),
+18 linearised CG steps left a relative speed error of 0.204 with
+surrounding sensors and 0.582 at limited angles. The comparison includes
+circle search, nonlinear descent, preconditioning and the cost in wave solves.
 
 | Timed work | Result on the test laptop |
 |---|---|

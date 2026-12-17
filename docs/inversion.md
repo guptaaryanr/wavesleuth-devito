@@ -441,7 +441,7 @@ can all masquerade as a material change.
 * Set `--rtol` and `--atol` for a checked normal residual, or stop
   early with `--iterations`. Start with plain CG. Compare
   `--preconditioner ssor` for strong smoothing. The
-  [derivation](numerics.md#fixed-preconditioners) also covers Jacobi.
+  [cost comparison](#when-does-preconditioning-pay) also covers Jacobi.
 * For an array-valued reference speed, a Boolean active region or a
   spatial prior, call `wavesleuth_devito.change.reconstruct_change`
   with a trace-only `ForwardConfig`, the difference array, speed,
@@ -449,3 +449,252 @@ can all masquerade as a material change.
   arrays follow the (x, z) grid. It returns a `ChangeResult` in memory.
   See the [direct operator examples](architecture.md#matrix-free-solves)
   for individual products and implicit solves.
+
+## Comparing change reconstructions
+
+![Two speed features, early stopping, regularisation and time to tolerance](../benchmarks/results/inversion/change.png)
+
+The [comparison](../benchmarks/inversion/change_reconstruction.py)
+generates one FP64 observation per case. Every algorithm sees the
+same samples and the same survey in a case. Four sequential shots
+illuminate twelve receivers on a unit square. Use the surrounding
+array or the limited angles above, 29 × 29 nodes, fourth-order space,
+a four-cell sponge, 176 samples at 0.005 s and a 7.5 Hz Ricker pulse.
+The change lies inside the central 17 × 17 cells. All methods know
+the exterior speed of 1.5. The test uses the same discretisation for
+generation and reconstruction.
+
+Let $F_b$ and $F_*$ be the predictions for uniform speed 1.5 and
+the changed medium. Add a Gaussian vector normalised to length
+$\|F_*-F_b\|_2$ for 0 dB change signal-to-noise ratio, or use clean
+data. Noise affects only the changed survey here. The linearised
+methods subtract a prediction at the starting model from this common
+observation. This equals subtraction of the noise-free reference when
+the starting model is exact. A biased start changes both the difference
+and the Jacobian. This control tests model error in estimating a change
+from a single observation.
+
+Report $\|\hat c-c_*\|_2/\|c_*-1.5\|_2$ using speed fields, so
+predicting no change scores 1. For prediction errors use the full
+nonlinear solver and divide the residual norm by the clean change
+norm for that survey. The held-out survey has four new sources and
+four new receivers, with no added noise. The
+[results](../benchmarks/results/inversion/change-study.csv)
+also record the linearised data residual, the normal-equation
+residual and the projection of estimated speed change onto truth
+divided by the squared norm of the true change.
+
+### What each method knows
+
+* The circle grid searches two coordinates in $[0.35,0.65]^2$. It
+  knows the radius 0.12, the inside speed 1.56 and the circular
+  shape for the circle at (0.456, 0.519). The true centre is off
+  the grid. Apply this same search to the two smooth features of
+  opposite sign in panel A as an explicit test of a wrong prior.
+  It cannot express a decrease in speed or return an empty model.
+* Descent updates 289 squared slownesses using the nonlinear
+  [projected steps](#projected-updates) with speed bounds [1.2, 1.9].
+* CG and PCG solve the [same linearised problem](numerics.md#regularised-imaging-of-a-change)
+  for the same 289 unknowns without imposing a speed box. The default
+  comparison takes $\lambda=10^{-11}$ and $\mu=10^{-10}$. These were
+  selected after a pilot on the synthetic examples and held fixed
+  across acquisitions. The refinement variant follows eight CG steps
+  with five nonlinear descent updates, dropping both penalties.
+
+### Recovery at limited cost
+
+Count advances of one wavefield over a full record as a pass. The
+table compares the surrounding array with noise seed 7. Each row
+uses at most 81 passes per shot. Speed errors are relative.
+
+| Method | Pair passes | Pair error | Pair held-out error | Circle passes | Circle error |
+|---|---:|---:|---:|---:|---:|
+| 9 × 9 circle grid | 81 | 1.140 | 1.005 | 81 | 0.414 |
+| 11 descent updates | 64 | 0.282 | 0.122 | 57 | 0.357 |
+| 8 CG steps | 41 | 0.209 | 0.097 | 41 | 0.374 |
+| 18 CG steps | 81 | 0.204 | 0.097 | 81 | 0.382 |
+| 18 SSOR-PCG steps | 81 | 0.204 | 0.097 | 81 | 0.382 |
+
+* With **limited angles**, circle error rose to 0.689 for descent
+  and 0.694 for CG at 18 steps. The circle grid still scored 0.414.
+  Its strong prior helped here. On the pair even a 13 × 13 grid
+  scored 1.088, worse than returning the unchanged medium.
+* Across noise seeds 7, 11 and 19 the pair error ranged from 0.204
+  to 0.225 for 18 CG steps, compared with 0.282 to 0.298 for 11
+  descent updates. Limited angles gave 0.582 for CG at seed 7.
+  These few draws illustrate sensitivity. They do not determine a
+  population error distribution.
+* With the **clean** pair, eight CG steps followed by five descent
+  updates scored 0.096 in 80 passes. CG alone at 18 steps scored
+  0.147 in 81. With noise the refinement took 81–82 passes and left
+  larger speed errors than the 18-step solve for all three seeds,
+  despite achieving smaller training residuals.
+* Starting all active cells at 1.47 or 1.53 instead of 1.5 gave
+  errors of 1.397 and 1.082 at 18 CG steps. The linearised model
+  struggled to correct an offset spanning the whole region. Nonlinear
+  refinement gave 0.821 and 0.600. Descent from the original starts
+  did better at 0.352 and 0.328 in 58 passes each.
+
+### Noise amplification and spatial resolution
+
+For the noisy pair with $\lambda=10^{-14}$, speed error fell to
+0.316 after eight CG steps, then rose to 1.015 by convergence at
+step 135. Over this interval the relative normal residual fell
+from 0.0205 to $8.49\times10^{-6}$. Early stopping suppressed some
+poorly constrained components. Moderate smoothing further reduced
+sensitivity to iteration count. Excessive smoothing at $10^{-9}$
+retained only 33% of the true contrast by projection. Increasing
+$\mu$ alone from $10^{-10}$ to $10^{-6}$ at $\lambda=10^{-11}$
+left just 10% and reduced CG from 22 to five steps.
+
+The `twins` control places two positive cosine bumps of height 0.06
+four grid spacings apart along $x$, each of radius two spacings.
+Use clean data and extend both records to 275 samples for the later
+arrival of the lower-frequency pulse. Measure the lower of the two
+speeds at the known centres minus the midpoint speed, divided by
+0.06. The true dip is 1. At 7.5 Hz it fell from 0.931 to 0.635
+to 0.186 as $\lambda$ rose from $10^{-12}$ to $10^{-11}$ to
+$10^{-10}$. At 4.5 Hz the corresponding values were 0.867, 0.562
+and 0.154. The penalty had a larger effect here than the frequency
+change. This tests resolution at one known separation and fixed
+source amplitude. Changing the wavelet also changes data sensitivity.
+
+### When does preconditioning pay?
+
+For the noisy pair with the surrounding array, require the true
+relative normal residual to reach $10^{-5}$. Numbers in each
+method column give iterations and median serial milliseconds.
+At each strength the three converged speed fields agree within
+$5\times10^{-5}$ per cell.
+
+| $\lambda$ | CG | Jacobi PCG | SSOR-PCG | CG speed error |
+|---|---:|---:|---:|---:|
+| $10^{-12}$ | 41 / 307 | 41 / 302 | 64 / 461 | 0.351 |
+| $10^{-11}$ | 22 / 172 | 22 / 166 | 27 / 199 | 0.204 |
+| $10^{-10}$ | 16 / 125 | 16 / 130 | 14 / 114 | 0.343 |
+| $10^{-9}$ | 26 / 195 | 26 / 204 | 11 / 94 | 0.700 |
+
+Both [preconditioners](numerics.md#fixed-preconditioners) stored
+6,728 extra bytes. At $\lambda=10^{-11}$ diagonal setup took
+3.3 µs for Jacobi and 3.8 µs for SSOR. Their applications totalled
+7.8 and 102.1 µs respectively. Extra wave solves dominated the cost
+of slower convergence. In the plain CG solve, 24 tangent calls took
+86.1 ms and 24 transpose calls took 83.4 ms, together 98.7% of
+the total. Jacobi simply rescales every active cell by the same
+number here, so avoid it on this grid. Use plain CG at the moderate
+penalty. SSOR cut time substantially only when the prior was strong
+enough to cause severe bias in this example.
+
+### Hardware comparison
+
+These medians in milliseconds use the noisy circle with the
+surrounding array. The accelerated reconstructions agreed with
+serial within $2\times10^{-10}$ per cell.
+
+| Method | Serial | OpenMP, four workers | CUDA |
+|---|---:|---:|---:|
+| 9 × 9 circle grid | 111.51 | 33.44 | 44.21 |
+| 11 descent updates | 93.34 | 46.69 | 879.77 |
+| 8 CG steps | 72.70 | 38.93 | 776.34 |
+| 8 SSOR-PCG steps | 69.63 | 36.31 | 799.28 |
+
+Grid search batches candidates. The field methods distribute shots
+with OpenMP. In CUDA imaging, CG runs on the host and each wave
+action runs on the GPU one shot at a time. Ten tangent and ten
+transpose calls took 338.0 and 425.2 ms respectively for plain CG
+on CUDA, including transfer costs. The small 29² wave grids gave
+too little work per launch to benefit. Timing ranges overlap for
+some CPU cases. These measurements support choosing the CPU for
+this small field problem on the [test laptop](performance.md#measurement-host-and-calibration).
+
+### Accounting for work
+
+Each wave pass advances one field over the whole record for one shot.
+A grid candidate or descent line-search trial costs one pass per shot.
+One gradient costs two, as does each $Jv$ or $J^T w$ with full history.
+The linear solver uses an initial forward prediction, a transpose for
+the right-hand side, both actions per CG iteration, both again for the
+explicit residual check, and a final tangent for predicted data. This
+gives $4k+9$ passes per shot after $k$ iterations without restarts.
+A pass count measures wave work only. Injection, storage, transfers
+and batching change its time cost.
+
+For each configuration, warm once and repeat three times with fresh
+solvers. The timer includes construction, candidate scoring, all
+iterates, conversions to speed and any device transfers. It excludes
+observation generation, independent residual checks, scoring against
+truth and rendering. Report the median wall time and counters of that
+same trial. The driver checks repeated models for exact equality,
+compares accelerated fields to serial and recomputes the normal
+residual from serial wave actions and NumPy differences.
+
+Use the [native extension](build.md#native-python-openmp-and-cuda)
+and run from the checkout root. Omit `--accelerated openmp cuda`
+for serial only.
+
+```bash
+export OMP_NUM_THREADS=4 OMP_PROC_BIND=spread OMP_PLACES=threads GOMP_SPINCOUNT=1000
+export OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=false MPLBACKEND=Agg
+unset OMP_THREAD_LIMIT OMP_WAIT_POLICY
+python -m benchmarks.inversion.change_reconstruction --accelerated openmp cuda
+```
+
+## Does a known interface help?
+
+The [layered experiment](../benchmarks/inversion/interface_prior.py)
+uses a known baseline speed of 1.5 on one side of the domain and 1.58
+on the other. Centre a Gaussian speed change of peak amplitude 0.05
+near the interface. In the **jump** case the sign reverses there.
+In the **crossing** case the bump is smooth across the layers. Both
+use all 24 × 24 cells as unknowns, four surrounding shots, twelve
+receivers, 175 samples at 0.005 s and a 6 Hz wavelet. Subtract two
+nonlinear records with independent Gaussian noise, scaling the noise
+difference to the clean change norm.
+
+Use uniform diffusivity 1, reduce it to 0.02 on the two columns
+straddling the known boundary, or displace that strip by four cells.
+The strip weakens smoothing along the boundary as well as across it.
+Its position comes from the baseline. The inversion gets no target
+shape, sign or amplitude. Here are median relative speed errors over
+seeds 7, 11 and 19 at $\lambda=10^{-10}$ and $\mu=10^{-9}$.
+
+| Target | Prior | 15 CG steps | 16 proximal steps | CG to tolerance | CG steps to tolerance |
+|---|---|---:|---:|---:|---:|
+| Jump | Uniform | 0.432 | 0.525 | 0.438 | 61 |
+| Jump | Interface | 0.226 | 0.431 | 0.271 | 122 |
+| Jump | Displaced | 0.503 | 0.539 | 0.560 | 116 |
+| Crossing | Uniform | 0.219 | 0.391 | 0.235 | 59 |
+| Crossing | Interface | 0.286 | 0.391 | 0.364 | 118 |
+| Crossing | Displaced | 0.286 | 0.394 | 0.337 | 108 |
+
+Allowing a jump helped when the target respected the interface but
+roughly doubled the CG work to a relative normal residual of $10^{-7}$.
+Misplacing the strip or allowing a jump in a smooth feature hurt the
+converged recovery. With a weaker penalty of $10^{-11}$ the jump
+improvement shrank from 0.167 to 0.023. These
+[108 fits](../benchmarks/results/inversion/interface-prior.csv)
+support using spatial weights only with a specific reason to expect
+a change along the known boundary.
+
+The [implicit proximal step](numerics.md#finite-volume-regularisation)
+uses Jacobi PCG with relative tolerance $10^{-10}$. Start at zero and
+initialise the step with $\|g\|^2/\|Jg\|^2$ for data gradient $g$.
+Halve $s$ until the actual update $p$ satisfies
+$s\|Jp\|^2\le\|p\|^2$, which bounds the quadratic data term by the
+local model. Reuse that step for the next trial. Each trajectory uses
+16 transpose and 18–20 tangent actions, including trial rejections.
+The 15-step CG control uses 17 of each. Objective ratios compare
+against the zero model within a given prior and penalty.
+
+For the aligned jump the proximal method took a median of 136 inner
+PCG iterations. Its relative error of 0.431 exceeded the 15-step CG
+error of 0.226 despite similar wave work. Using CUDA for those inner
+solves changed the reported errors by less than $10^{-14}$. The
+weighted stencil is useful directly in the normal operator. These
+examples give no reason to insert a separate implicit solve into
+every production update.
+
+```bash
+python -m benchmarks.inversion.interface_prior
+python -m benchmarks.inversion.interface_prior --proximal-backend cuda
+```
