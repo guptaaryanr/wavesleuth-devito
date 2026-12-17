@@ -1,4 +1,4 @@
-"""Sequential source selection and scoring for circle and ellipse reconstructions."""
+"""Sequential source selection for geometric searches and repeated surveys."""
 
 from __future__ import annotations
 
@@ -6,12 +6,19 @@ import copy
 import html
 import math
 import os
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Iterable
 
-from .backends import DEFAULT_BACKEND, require_forward_backend, summarize_backends
+import numpy as np
+
+from .backends import DEFAULT_BACKEND, ForwardConfig, require_forward_backend, summarize_backends
+from .backends.native import require_native_forward
+from .change import baseline_mass
 from .exceptions import UnsupportedWorldError, ValidationError
+from .field import check_survey, validate_field_execution
 from .geometry import grid_extent, receiver_coordinates
 from .inversion import grid_search_circle, grid_search_ellipse
 from .io import ensure_parent, load_json, save_json, save_world
@@ -230,14 +237,18 @@ def select_next_source(
     if strategy not in SUPPORTED_ACTIVE_STRATEGIES:
         raise ValidationError(f"Unsupported active strategy {strategy!r}.")
     pool = active_source_pool(world, preset=pool_preset)
-    used = _unique_points(used_sources)
+    estimate = estimated_center_from_reconstruction(reconstruction)
+    return _geometric_choice(pool, _unique_points(used_sources), estimate, grid_extent(world), strategy)
+
+
+def _geometric_choice(pool, used, estimate, extent, strategy):
+    """Apply the same distance scores to a boundary pool or a borehole."""
     choices = [p for p in pool if not any(_same_point(p, q) for q in used)]
     if not choices:
         raise ValidationError("No unused active source candidates remain.")
 
-    estimate = estimated_center_from_reconstruction(reconstruction)
     target = (float(estimate["center_x"]), float(estimate["center_z"]))
-    extent_x, extent_z = grid_extent(world)
+    extent_x, extent_z = extent
     diag = max(math.hypot(float(extent_x), float(extent_z)), 1.0e-12)
 
     scored: list[dict[str, Any]] = []
@@ -271,6 +282,153 @@ def select_next_source(
     winner = dict(scored[0])
     winner["ranked_candidates"] = scored
     return winner
+
+
+@dataclass(frozen=True)
+class SurveyEstimate:
+    """A one-feature model average and the predictive utility of each source.
+
+    The amplitude contribution to each score is the predicted variance
+    remaining if the centre were known, averaged over possible centres.
+    """
+
+    delta_mass: np.ndarray
+    center: np.ndarray
+    probabilities: np.ndarray
+    scores: np.ndarray
+    amplitude_scores: np.ndarray
+
+
+class SensitivityDesign:
+    """Adaptive source selection from public baseline physics and measured differences.
+
+    Each source in a sequential survey defines one possible shot. A common
+    receiver array is recorded for every shot. The prior puts equal mass on
+    the possible centres of one Gaussian speed feature. Its signed amplitude
+    has zero mean and standard deviation `speed_scale`. Widths are standard
+    deviations in the two spatial coordinates. `noise_std` refers to the
+    difference record, with the same units and normalisation as the solver.
+
+    A gain and a small delay per shot are projected out. Candidate utilities
+    measure posterior mean pairwise KL divergence on the retained subspace.
+    See docs/inversion.md for the derivation and limits of this design model.
+    """
+
+    def __init__(
+        self, config: ForwardConfig, reference_speed: np.ndarray, centers: np.ndarray, *,
+        widths: tuple[float, float], speed_scale: float, noise_std: float,
+        active: np.ndarray | None = None, backend: str = "native", threads: int = 1,
+    ) -> None:
+        check_survey(config)
+        validate_field_execution(config, backend, threads, "full", 0, 0)
+        if config.nt < 7:
+            raise ValidationError("Expected an interior sample with two recorded neighbours on each side.")
+        self._pool = [dict(x=x, z=z) for x, z in config.sources]
+        if config.shot_mode != "sequential" or len(_unique_points(self._pool)) != len(self._pool):
+            raise ValidationError("Expected distinct candidate sources in a sequential survey.")
+        self._config = config
+        if np.asarray(centers).dtype.kind not in "iuf":
+            raise ValidationError("Expected real candidate centres.")
+        self._centers = np.array(centers, dtype=float, copy=True)
+        if (self._centers.ndim != 2 or self._centers.shape[1] != 2 or not self._centers.size
+                or not np.all((0 <= self._centers) & (self._centers <= config.extent))
+                or len(np.unique(self._centers, axis=0)) != len(self._centers)):
+            raise ValidationError("Expected distinct candidate centres inside the model.")
+        if np.shape(widths) != (2,) or any(
+            np.ndim(s) or np.asarray(s).dtype.kind not in "iuf" or not np.isfinite(s) or s <= 0
+            for s in (*widths, speed_scale, noise_std)
+        ):
+            raise ValidationError("Expected positive finite feature widths, amplitude and noise level.")
+        self._noise = noise_std
+        if np.asarray(reference_speed).dtype.kind not in "iuf":
+            raise ValidationError("Expected real baseline speeds.")
+        speed = np.ascontiguousarray(reference_speed, dtype=float)
+        if speed.shape != config.shape or not np.all(speed > 0):
+            raise ValidationError("Expected a grid of positive reference speeds.")
+        mass = baseline_mass(config, speed)
+        x, z = [np.linspace(0, length, n) for length, n in zip(config.extent, config.shape)]
+        # Linearise m = c^{-2} along speed decreases of one prior standard deviation.
+        self._modes = np.stack([
+            2*speed_scale/speed**3 * np.exp(-.5*(((x[:, None]-cx)/widths[0])**2 + ((z-cz)/widths[1])**2))
+            for cx, cz in self._centers
+        ])
+        if active is not None:
+            active = np.asarray(active)
+            if active.dtype != bool or active.shape != config.shape or not active.any():
+                raise ValidationError("Expected a nonempty Boolean active region on the reference grid.")
+            self._modes[:, ~active] = 0.
+        solver = require_native_forward(backend).Forward64(
+            **(asdict(config) | {"save_wavefield": False}), execution=backend
+        )
+        baseline = solver.predict_mass(mass, threads=threads)
+        # The two endpoint rows are unwritten. Exclude them and two more
+        # samples on each side so cubic sub-sample delays cannot use padding.
+        self._responses = np.empty((len(self._pool), len(self._modes), (config.nt-6)*len(config.receivers)))
+        for k, mode in enumerate(self._modes):
+            traces = solver.jvp(mass, mode, threads=threads)
+            self._responses[:, k] = traces[:, 3:-3].reshape(len(self._pool), -1)
+
+        # B contains a nominal trace and its time derivative per source.
+        # Apply P = I - QQ^T to J once. Then (PJ)^T d = (PJ)^T Pd.
+        for traces, response in zip(baseline, self._responses):
+            derivative = .5*(traces[4:-2]-traces[2:-4])
+            b = np.stack([traces[3:-3].ravel(), derivative.ravel()], axis=1)
+            u, s, _ = np.linalg.svd(b, full_matrices=False)
+            q = u[:, s > s[0]*np.finfo(float).eps*len(b)]
+            response -= (response @ q) @ q.T
+        self._responses /= noise_std
+        self._gram = self._responses @ self._responses.transpose(0, 2, 1)
+        self._energy = np.diagonal(self._gram, axis1=1, axis2=2)
+        if not np.all(np.isfinite(self._gram)):
+            raise ValidationError("Unrepresentable normalised sensitivities.")
+
+    def estimate(self, records: Mapping[int, np.ndarray]) -> SurveyEstimate:
+        """Update using only acquired monitor-minus-baseline arrays keyed by source index."""
+        precision = np.ones(len(self._modes))
+        load = np.zeros_like(precision)
+        for i, trace in records.items():
+            if (not isinstance(i, (int, np.integer)) or isinstance(i, bool) or not 0 <= i < len(self._pool)):
+                raise ValidationError("A record refers to an unknown source.")
+            trace = np.asarray(trace)
+            if (trace.shape != self._config.trace_shape[1:] or trace.dtype.kind not in "iuf"
+                    or not np.isfinite(trace[3:-3]).all()):
+                raise ValidationError("Expected one finite time-by-receiver difference per source.")
+            precision += self._energy[i]
+            load += self._responses[i] @ (trace[3:-3].ravel().astype(float, copy=False)/self._noise)
+
+        # Integrate the scalar Gaussian amplitude out at each possible centre.
+        means = load/precision
+        log_weight = .5*(means*load - np.log(precision))
+        if not np.isfinite(log_weight).all():
+            raise ValidationError("Unrepresentable survey evidence.")
+        weights = np.exp(log_weight - log_weight.max())
+        weights /= weights.sum()
+        first = weights*means
+        # Conditional variance of amplitude plus variance between centres.
+        # Keeping these apart avoids cancelling the first at high signal levels.
+        within = self._energy @ (weights/precision)
+        between = self._energy @ (weights*means**2) - np.einsum("i,sij,j->s", first, self._gram, first)
+        scores = within + np.maximum(between, 0)
+        change = np.einsum("k,kij->ij", first, self._modes)
+        if not np.isfinite(scores).all() or not np.isfinite(change).all():
+            raise ValidationError("Unrepresentable survey estimate or source scores.")
+        return SurveyEstimate(change, weights @ self._centers, weights, scores, within)
+
+    def next_source(self, records: Mapping[int, np.ndarray], *, strategy: str = "sensitivity") -> int:
+        """Choose one unused source index, breaking equal scores by location."""
+        estimate = self.estimate(records)
+        if strategy == "sensitivity":
+            available = [i for i in range(len(self._pool)) if i not in records]
+            if not available:
+                raise ValidationError("No unused active source candidates remain.")
+            return min(available, key=lambda i: (-estimate.scores[i], *self._config.sources[i]))
+        if strategy not in SUPPORTED_ACTIVE_STRATEGIES:
+            raise ValidationError(f"Unsupported active strategy {strategy!r}.")
+        point = dict(center_x=estimate.center[0], center_z=estimate.center[1],
+                     center_effective_candidates=1/np.sum(estimate.probabilities**2))
+        choice = _geometric_choice(self._pool, [self._pool[i] for i in records], point,
+                                   self._config.extent, strategy)
+        return self._pool.index(_copy_point(choice))
 
 
 def _round_world(secret_world: dict[str, Any], sources: list[dict[str, Any]], *, name: str) -> dict[str, Any]:
