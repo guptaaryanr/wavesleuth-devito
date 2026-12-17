@@ -320,6 +320,7 @@ reports, and checksums.
 - [`docs/SCHEMA.md`](docs/SCHEMA.md)
 - [`docs/FEATURE_MATRIX.md`](docs/FEATURE_MATRIX.md)
 - [`docs/V1_RELEASE_CHECKLIST.md`](docs/V1_RELEASE_CHECKLIST.md)
+- [Phase 0 numerical baseline, profiles and architecture decision](docs/phase0/README.md)
 - [`docs/POST_V1_ROADMAP.md`](docs/POST_V1_ROADMAP.md)
 - [`CHANGELOG.md`](CHANGELOG.md)
 

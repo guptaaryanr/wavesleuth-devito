@@ -1,0 +1,216 @@
+{
+  "circle-easy": {
+    "trace_shape": [
+      3,
+      360,
+      10
+    ],
+    "trace_sha256": "8ee812c54912af9a398636e5da466e59f8fabb809cb64b81a19e87faf0b25729",
+    "trace_l2": 0.00019201908619211576,
+    "best": {
+      "center_x": 0.5460000038146973,
+      "center_z": 0.5,
+      "radius": 0.12,
+      "anomaly_velocity": 2.2
+    },
+    "best_mismatch": 0.4070723295211332,
+    "iou": 0.8,
+    "center_error": 0.020396077306247824,
+    "score": 71.96155590854295,
+    "scored": 50,
+    "candidate_solves": 49,
+    "distinct_models": 49,
+    "inversion_runs": 50,
+    "shots_including_observation": 153
+  },
+  "ellipse-easy": {
+    "trace_shape": [
+      3,
+      360,
+      10
+    ],
+    "trace_sha256": "576e42f68522d72299d72164aebc674a9c767285504466fe05024bf76b177569",
+    "trace_l2": 0.0001933896054242068,
+    "best": {
+      "center_x": 0.5380625128746033,
+      "center_z": 0.5,
+      "radius_x": 0.17,
+      "radius_z": 0.095,
+      "angle_degrees": 25.0,
+      "anomaly_velocity": 2.2
+    },
+    "best_mismatch": 0.526984238585016,
+    "iou": 0.7866666666666666,
+    "center_error": 0.020093627257443562,
+    "score": 70.6324998648192,
+    "scored": 50,
+    "candidate_solves": 49,
+    "distinct_models": 49,
+    "inversion_runs": 50,
+    "shots_including_observation": 153
+  },
+  "circle-radius-velocity-staged": {
+    "trace_shape": [
+      3,
+      360,
+      10
+    ],
+    "trace_sha256": "8ee812c54912af9a398636e5da466e59f8fabb809cb64b81a19e87faf0b25729",
+    "trace_l2": 0.00019201908619211576,
+    "best": {
+      "center_x": 0.5523437261581421,
+      "center_z": 0.5104687213897705,
+      "radius": 0.12,
+      "anomaly_velocity": 2.41
+    },
+    "best_mismatch": 0.2638729698662286,
+    "iou": 0.8951612903225806,
+    "center_error": 0.00981520882356447,
+    "score": 69.62732101789997,
+    "scored": 220,
+    "candidate_solves": 199,
+    "distinct_models": 189,
+    "inversion_runs": 200,
+    "shots_including_observation": 603
+  },
+  "mask-cell-easy": {
+    "trace_shape": [
+      3,
+      340,
+      10
+    ],
+    "trace_sha256": "e838c434d617aa81a002e838405edd4be7f704ec122f4b569244dbe2fa773404",
+    "trace_l2": 0.00019260508333466224,
+    "best": {
+      "center_x": 0.5509433150291443,
+      "center_z": 0.5509434342384338,
+      "anomaly_velocity": 2.2,
+      "cell_grid_size": 6,
+      "active_cells": [
+        {
+          "i": 2,
+          "j": 2
+        },
+        {
+          "i": 2,
+          "j": 4
+        },
+        {
+          "i": 3,
+          "j": 2
+        },
+        {
+          "i": 3,
+          "j": 3
+        },
+        {
+          "i": 4,
+          "j": 3
+        }
+      ]
+    },
+    "best_mismatch": 0.0,
+    "iou": 1.0,
+    "center_error": 0.0,
+    "score": 82.57,
+    "scored": 170,
+    "candidate_solves": 170,
+    "distinct_models": 170,
+    "inversion_runs": 171,
+    "shots_including_observation": 516,
+    "cell_order": [
+      {
+        "i": 2,
+        "j": 4
+      },
+      {
+        "i": 4,
+        "j": 3
+      },
+      {
+        "i": 2,
+        "j": 2
+      },
+      {
+        "i": 3,
+        "j": 3
+      },
+      {
+        "i": 3,
+        "j": 2
+      }
+    ]
+  },
+  "circle-noisy": {
+    "trace_shape": [
+      3,
+      360,
+      10
+    ],
+    "trace_sha256": "1b4edfd8ccc3fa510b543c3cddc41c1df9864ac3b51043c8d2a3dab0362f6642",
+    "trace_l2": 0.00019264888114204452,
+    "best": {
+      "center_x": 0.5460000038146973,
+      "center_z": 0.5,
+      "radius": 0.12,
+      "anomaly_velocity": 2.2
+    },
+    "best_mismatch": 0.6874296113595344,
+    "iou": 0.8,
+    "center_error": 0.020396077306247824,
+    "score": 71.96155590854295,
+    "scored": 50,
+    "candidate_solves": 49,
+    "distinct_models": 49,
+    "inversion_runs": 50,
+    "shots_including_observation": 153
+  },
+  "circle-limited-angle": {
+    "trace_shape": [
+      2,
+      360,
+      7
+    ],
+    "trace_sha256": "ad6ad7f2abfa011c48e83cf1429834eadb52317f8777307a1c54c7fd92552cdc",
+    "trace_l2": 2.46738549280154e-05,
+    "best": {
+      "center_x": 0.5460000038146973,
+      "center_z": 0.5460000038146973,
+      "radius": 0.12,
+      "anomaly_velocity": 2.2
+    },
+    "best_mismatch": 0.013567479305254123,
+    "iou": 0.7388059701492538,
+    "center_error": 0.02630589606621885,
+    "score": 66.95857546505313,
+    "scored": 50,
+    "candidate_solves": 49,
+    "distinct_models": 49,
+    "inversion_runs": 50,
+    "shots_including_observation": 102
+  },
+  "circle-radius-velocity": {
+    "trace_shape": [
+      3,
+      360,
+      10
+    ],
+    "trace_sha256": "8ee812c54912af9a398636e5da466e59f8fabb809cb64b81a19e87faf0b25729",
+    "trace_l2": 0.00019201908619211576,
+    "best": {
+      "center_x": 0.5,
+      "center_z": 0.33250001072883606,
+      "radius": 0.09,
+      "anomaly_velocity": 1.99
+    },
+    "best_mismatch": 1.1927447271071074,
+    "iou": 0.011111111111111112,
+    "center_error": 0.19405217333667407,
+    "score": -23.463201042295882,
+    "scored": 225,
+    "candidate_solves": 225,
+    "distinct_models": 225,
+    "inversion_runs": 226,
+    "shots_including_observation": 681
+  }
+}
