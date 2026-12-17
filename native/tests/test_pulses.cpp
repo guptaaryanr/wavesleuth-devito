@@ -27,7 +27,7 @@ constexpr std::size_t near_receiver = 0, far_receiver = 1;
 
 enum class Variant { uniform, layered, extended_sponge };
 
-ForwardResult<double> propagate(Boundary boundary, Variant variant = Variant::uniform) {
+ForwardResult<double> propagate(Execution execution, Boundary boundary, Variant variant = Variant::uniform) {
     // Extend the taper beyond the original walls, leaving every interior loss unchanged.
     const std::size_t pad = variant == Variant::extended_sponge ? 24 : 0;
     const Shape2D box{shape.nx + 2 * pad, shape.nz + 2 * pad};
@@ -44,7 +44,7 @@ ForwardResult<double> propagate(Boundary boundary, Variant variant = Variant::un
     }
     const double mid = 0.5 * grid.extent_z;
     line.receivers = {{near_x + pad * hx, mid}, {far_x + pad * hx, mid}};
-    ForwardSolver<double> solver({scheme, nt, frequency, std::move(line)});
+    ForwardSolver<double> solver({scheme, nt, frequency, std::move(line)}, execution);
     std::vector<double> velocity(box.size(), c1);
     if (variant == Variant::layered) {
         for (std::size_t index = jump * shape.nz; index < velocity.size(); ++index) {
@@ -105,10 +105,10 @@ void check_pulse(std::string_view label, const ForwardResult<double>& result, st
     }
 }
 
-void check_sponge(const ForwardResult<double>& exterior) {
-    const auto sponge = propagate(Boundary::sponge);
+void check_sponge(Execution execution, const ForwardResult<double>& exterior) {
+    const auto sponge = propagate(execution, Boundary::sponge);
     check_pulse("sponge direct", sponge, near_receiver, (near_x - source_x) / c1, 1, 0.025);
-    const auto extended = propagate(Boundary::sponge, Variant::extended_sponge);
+    const auto extended = propagate(execution, Boundary::sponge, Variant::extended_sponge);
     double bare_norm2 = 0, sponge_norm2 = 0, difference_norm2 = 0;
     for (std::size_t n = 1; n + 1 < nt; ++n) {
         if (field_time(n) >= 0.5625) {
@@ -129,12 +129,12 @@ void check_sponge(const ForwardResult<double>& exterior) {
     }
 }
 
-void test_pulses() {
-    const auto fixed = propagate(Boundary::dirichlet);
+void test_pulses(Execution execution) {
+    const auto fixed = propagate(execution, Boundary::dirichlet);
     check_pulse("uniform", fixed, far_receiver, (far_x - source_x) / c1, 1, 0.025);
     check_pulse("fixed wall", fixed, near_receiver, (source_x + near_x) / c1, -1, 0.025);
 
-    const auto layered = propagate(Boundary::dirichlet, Variant::layered);
+    const auto layered = propagate(execution, Boundary::dirichlet, Variant::layered);
     const double incident_time = (interface_x - source_x) / c1;
     const double reflection = (c2 - c1) / (c2 + c1);
     check_pulse("transmitted", layered, far_receiver, incident_time + (far_x - interface_x) / c2,
@@ -142,20 +142,29 @@ void test_pulses() {
     check_pulse("reflected", layered, near_receiver, incident_time + (interface_x - near_x) / c1,
                 reflection, 0.045);
 
-    const auto exterior = propagate(Boundary::zero_exterior);
+    const auto exterior = propagate(execution, Boundary::zero_exterior);
     const double r = 7 - 4 * std::sqrt(3.0);
     const double wall_offset = hx * (1 - r / (1 - r));
     check_pulse("zero exterior", exterior, near_receiver,
                 (source_x + near_x + 2 * wall_offset) / c1, -1, 0.025);
-    check_sponge(exterior);
+    check_sponge(execution, exterior);
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        Execution execution = Execution::reference;
+        if (argc > 1) {
+            const std::string_view mode = argv[1];
+            if (argc == 2 && mode == "cuda-baseline") execution = Execution::cuda_baseline;
+            else if (argc == 2 && mode == "cuda") execution = Execution::cuda;
+            else throw std::invalid_argument("Expected cuda-baseline or cuda");
+            if (!cuda_available()) return 77;
+            std::cout << "execution=" << mode << '\n';
+        }
         std::cout << std::setprecision(9);
-        test_pulses();
+        test_pulses(execution);
     } catch (const std::exception& error) {
         std::cerr << "Pulse test failed: " << error.what() << '\n';
         return 1;

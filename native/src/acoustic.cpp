@@ -1,4 +1,5 @@
 #include <wavesleuth/acoustic.hpp>
+#include "device.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -49,8 +50,31 @@ T second(const T* u, std::size_t i, std::size_t n, std::size_t stride, bool wall
 
 }  // namespace
 
+#ifndef WAVESLEUTH_CUDA
+bool cuda_compiled() noexcept { return false; }
+CudaStatus cuda_status() {
+    return {false, false, "Rebuild with WAVESLEUTH_ENABLE_CUDA=ON"};
+}
+#else
+bool cuda_compiled() noexcept { return true; }
+#endif
+
+template<class Real> WaveStepper<Real>::~WaveStepper() = default;
+template<class Real> WaveStepper<Real>::WaveStepper(WaveStepper&&) noexcept = default;
 template<class Real>
-WaveStepper<Real>::WaveStepper(Scheme scheme) : scheme_(scheme) {
+WaveStepper<Real>& WaveStepper<Real>::operator=(WaveStepper&&) noexcept = default;
+
+template<class Real>
+WaveStepper<Real>::WaveStepper(Scheme scheme, Execution execution)
+    : WaveStepper(scheme, execution, false) {}
+
+template<class Real>
+WaveStepper<Real>::WaveStepper(Scheme scheme, Execution execution, bool shots) : scheme_(scheme) {
+    const bool gpu = execution == Execution::cuda || execution == Execution::cuda_baseline;
+    require(gpu || execution == Execution::reference, "Unknown stepper execution mode");
+#ifndef WAVESLEUTH_CUDA
+    require(!gpu, "Rebuild with WAVESLEUTH_ENABLE_CUDA=ON");
+#endif
     const auto& grid = scheme.grid;
     const auto [nx, nz] = grid.shape;
     const auto count = grid.shape.size();
@@ -73,11 +97,13 @@ WaveStepper<Real>::WaveStepper(Scheme scheme) : scheme_(scheme) {
     require(std::isnormal(inv_dx2_) && std::isnormal(inv_dz2_) && std::isnormal(dt2_),
             "Grid scaling or time step outside the selected precision");
 
-    mass_.resize(count);
+    if (!gpu || !shots) {
+        mass_.resize(count);
+        previous_.resize(count);
+        current_.resize(count);
+    }
     damping_.resize(count);
-    previous_.resize(count);
-    current_.resize(count);
-    next_.resize(count);
+    if (execution != Execution::cuda || !shots) next_.resize(count);
     const auto width = std::min(scheme.sponge_width, std::min(nx, nz) / 2 - 1);
     if (scheme.boundary == Boundary::sponge && width && scheme.sponge_strength > 0) {
         const Real strength = static_cast<Real>(scheme.sponge_strength);
@@ -93,12 +119,16 @@ WaveStepper<Real>::WaveStepper(Scheme scheme) : scheme_(scheme) {
             }
         }
     }
+#ifdef WAVESLEUTH_CUDA
+    if (gpu) device_ = detail::Device<Real>::create(scheme, execution, damping_, inv_dx2_, inv_dz2_, dt2_);
+    if (execution == Execution::cuda && shots) std::vector<Real>().swap(damping_);
+#endif
 }
 
 template<class Real>
-void WaveStepper<Real>::set_velocity(std::span<const Real> velocity) {
+void WaveStepper<Real>::stage_mass(std::span<const Real> velocity) {
     const auto& grid = scheme_.grid;
-    require(velocity.size() == mass_.size() && !velocity.empty(), "Velocity shape mismatch");
+    require(velocity.size() == next_.size() && !velocity.empty(), "Velocity shape mismatch");
     const double vmax = *std::max_element(velocity.begin(), velocity.end());
     const double ix = static_cast<double>(grid.shape.nx - 1) / grid.extent_x;
     const double iz = static_cast<double>(grid.shape.nz - 1) / grid.extent_z;
@@ -111,7 +141,7 @@ void WaveStepper<Real>::set_velocity(std::span<const Real> velocity) {
     squared_slowness(grid.shape, velocity, std::span<Real>(next_));
     Real minimum_mass = next_.front();
     bool valid_mass = true;
-    for (std::size_t i = 0; i < mass_.size(); ++i) {
+    for (std::size_t i = 0; i < next_.size(); ++i) {
         minimum_mass = std::min(minimum_mass, next_[i]);
         valid_mass &= positive(next_[i] + static_cast<Real>(scheme_.dt) * damping_[i]);
     }
@@ -123,6 +153,11 @@ void WaveStepper<Real>::set_velocity(std::span<const Real> velocity) {
         std::fill(next_.begin(), next_.end(), Real{0});
         throw std::invalid_argument("Mass or CFL outside the selected precision");
     }
+}
+
+template<class Real>
+void WaveStepper<Real>::set_velocity(std::span<const Real> velocity) {
+    stage_mass(velocity);
     mass_.swap(next_);
     ready_ = true;
     reset();
@@ -150,6 +185,7 @@ void WaveStepper<Real>::reset(std::span<const Real> u0, std::span<const Real> u1
     previous_.swap(next_);
     // Dirichlet endpoints are never written by the interior loop.
     if (scheme_.boundary == Boundary::dirichlet) std::fill(next_.begin(), next_.end(), Real{0});
+    if (device_) device_->reset();
 }
 
 template<class Real>
@@ -157,7 +193,8 @@ void WaveStepper<Real>::advance(std::span<const Real> forcing) {
     if (!ready_ || current_.empty()) throw std::logic_error("Set velocity before advancing");
     require(forcing.empty() || forcing.size() == mass_.size(), "Forcing shape mismatch");
     for (const Real value : forcing) require(std::isfinite(value), "Forcing must be finite");
-    if (scheme_.space_order == 2) step<2>(forcing);
+    if (device_) device_->advance(mass_, previous_, current_, forcing, next_);
+    else if (scheme_.space_order == 2) step<2>(forcing);
     else step<4>(forcing);
     previous_.swap(current_);
     current_.swap(next_);
@@ -186,9 +223,9 @@ void WaveStepper<Real>::step(std::span<const Real> forcing) {
 
 template<class Real>
 ForwardSolver<Real>::ForwardSolver(ForwardConfig config, Execution execution)
-    : execution_(execution), config_(std::move(config)), stepper_(config_.scheme) {
-    require(execution == Execution::reference || execution == Execution::optimized ||
-            execution == Execution::openmp, "Unknown execution mode");
+    : execution_(execution), config_(std::move(config)), stepper_(config_.scheme,
+        execution == Execution::optimized || execution == Execution::openmp
+            ? Execution::reference : execution, true) {
 #ifndef _OPENMP
     require(execution != Execution::openmp, "Rebuild with WAVESLEUTH_ENABLE_OPENMP=ON");
 #endif
@@ -216,6 +253,12 @@ ForwardSolver<Real>::ForwardSolver(ForwardConfig config, Execution execution)
         // exp(-p^2) and the complete pulse both round to zero beyond this tail.
         wavelet_[n] = std::abs(p) > 28 ? Real{0}
             : static_cast<Real>((1 - 2 * p * p) * std::exp(-p * p));
+    }
+    if (stepper_.device_) {
+        const auto stride = std::max<std::size_t>(1, config_.nt / 12);
+        const auto frames = config_.save_wavefield ? 1 + (config_.nt - 1) / stride : 0;
+        stepper_.device_->configure(sources_, receivers_, wavelet_, gathers(),
+                                   product(frames, config_.scheme.grid.shape.size()));
     }
 }
 
@@ -250,11 +293,20 @@ void ForwardSolver<Real>::run(std::span<const Real> velocity, ForwardResult<Real
     const auto stride = std::max<std::size_t>(1, nt / 12);
     const auto frames = config_.save_wavefield ? 1 + (nt - 1) / stride : 0;
     const auto frame_values = product(frames, size);
-    stepper_.set_velocity(velocity);
+    // Complete validation before resizing a result that may own the input.
+    if (execution_ == Execution::cuda) {
+        require(velocity.size() == size, "Velocity shape mismatch");
+        stepper_.device_->prepare(velocity);
+    } else if (stepper_.device_) stepper_.stage_mass(velocity);
+    else stepper_.set_velocity(velocity);
 
     result.traces.assign(product(product(gathers(), nt), nr), Real{0});
     result.final_wavefield.resize(config_.save_wavefield ? size : 0);
     result.snapshots.assign(frame_values, Real{0});
+    if (stepper_.device_) {
+        stepper_.device_->run(stepper_.next_, result);
+        return;
+    }
     for (std::size_t shot = 0; shot < gathers(); ++shot) {
         if (shot) stepper_.reset();
         if (execution_ != Execution::reference) {

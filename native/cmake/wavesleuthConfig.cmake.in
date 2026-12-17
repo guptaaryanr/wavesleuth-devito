@@ -1,5 +1,10 @@
 @PACKAGE_INIT@
 
+if(@WAVESLEUTH_ENABLE_CUDA@)
+    include(CMakeFindDependencyMacro)
+    find_dependency(CUDAToolkit)
+endif()
+
 if(@WAVESLEUTH_ENABLE_OPENMP@)
     include(CMakeFindDependencyMacro)
     find_dependency(OpenMP COMPONENTS CXX)

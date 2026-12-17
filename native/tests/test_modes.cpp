@@ -1,4 +1,4 @@
-// Independent grid refinement, phase and energy checks for the serial stepper.
+// Independent grid refinement, phase and energy checks for the selected stepper.
 // Test design and acceptance limits are in docs/phase1/modes.md.
 #include <wavesleuth/acoustic.hpp>
 
@@ -10,6 +10,7 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -17,6 +18,7 @@ namespace {
 
 using std::numbers::pi;
 using wavesleuth::Boundary;
+using wavesleuth::Execution;
 using wavesleuth::Grid2D;
 using wavesleuth::Scheme;
 using wavesleuth::WaveStepper;
@@ -96,10 +98,11 @@ double loss_coefficient(std::size_t distance) {
 }
 
 template<class Real>
-Error manufactured(Grid2D g, int order, int steps, bool loss) {
+Error manufactured(Grid2D g, int order, int steps, bool loss, Execution execution) {
     const double dt = 0.15 / steps;
     const auto [nx, nz] = g.shape;
-    WaveStepper<Real> wave({g, dt, order, loss ? Boundary::sponge : Boundary::dirichlet, 3, 5});
+    WaveStepper<Real> wave({g, dt, order, loss ? Boundary::sponge : Boundary::dirichlet, 3, 5},
+                           execution);
     const auto phi = loss ? std::vector<double>(g.shape.size(), 1) : sine(g, 4, 2);
     const auto f = [](double t) { return 1 + t + 20 * t * t; };
     const double lambda = eigenvalue(g, 4, 2);
@@ -133,12 +136,12 @@ Error manufactured(Grid2D g, int order, int steps, bool loss) {
 }
 
 template<class Real>
-Error temporal(int order, int steps) {
+Error temporal(int order, int steps, Execution execution) {
     const auto g = rectangle(1);
     const double dt = 0.17 / steps;
     const double omega = std::sqrt(eigenvalue(g, 4, 2, order));
     const auto phi = sine(g, 4, 2);
-    WaveStepper<Real> wave({g, dt, order, Boundary::dirichlet});
+    WaveStepper<Real> wave({g, dt, order, Boundary::dirichlet}, execution);
     wave.set_velocity(std::vector<Real>(phi.size(), 1));
     initialise(wave, phi, std::cos(omega * dt));
     for (int n = 1; n < steps; ++n) wave.advance();
@@ -164,12 +167,12 @@ void refinement(const char* name, auto solve, double low, double high, double to
 }
 
 template<class Real>
-double phase_speed(int order, std::size_t intervals, int mx, int mz) {
+double phase_speed(int order, std::size_t intervals, int mx, int mz, Execution execution) {
     const Grid2D g{{intervals + 1, intervals + 1}, 1, 1};
     const double dt = 0.36 / intervals;
     const double omega = std::sqrt(eigenvalue(g, mx, mz));
     const auto phi = sine(g, mx, mz);
-    WaveStepper<Real> wave({g, dt, order, Boundary::dirichlet});
+    WaveStepper<Real> wave({g, dt, order, Boundary::dirichlet}, execution);
     wave.set_velocity(std::vector<Real>(phi.size(), 1));
     initialise(wave, phi, std::cos(omega * dt));
     // Project onto the spatial mode and fit its scalar three-level recurrence.
@@ -230,7 +233,7 @@ double energy(const WaveStepper<Real>& wave, const Scheme& scheme, std::span<con
 }
 
 template<class Real>
-void free_decay(int order) {
+void free_decay(int order, Execution execution) {
     const auto g = rectangle(1);
     const auto [nx, nz] = g.shape;
     const Scheme scheme{g, 0.02, order, Boundary::sponge, 3, 5};
@@ -245,7 +248,7 @@ void free_decay(int order) {
             mass[p] = 1 / square(velocity[p]) + scheme.dt * eta[p] / 2;
         }
     }
-    WaveStepper<Real> wave(scheme);
+    WaveStepper<Real> wave(scheme, execution);
     wave.set_velocity(velocity);
     initialise(wave, phi, 1);
     const double initial = energy(wave, scheme, mass);
@@ -269,13 +272,13 @@ void free_decay(int order) {
 }
 
 template<class Real>
-void long_run(int order) {
+void long_run(int order, Execution execution) {
     const auto g = rectangle(2);
     const double dt = 0.015;
     const auto phi = sine(g, 4, 2);
     const double theta = 2 * std::asin(dt * std::sqrt(eigenvalue(g, 4, 2, order)) / 2);
     const Scheme scheme{g, dt, order, Boundary::dirichlet};
-    WaveStepper<Real> wave(scheme);
+    WaveStepper<Real> wave(scheme, execution);
     wave.set_velocity(std::vector<Real>(phi.size(), 1));
     initialise(wave, phi, std::cos(theta));
     const std::vector<double> mass(phi.size(), 1);
@@ -296,32 +299,44 @@ void long_run(int order) {
 }
 
 template<class Real>
-void verify(int order) {
+void verify(int order, Execution execution) {
     std::cout << "\nfloat" << sizeof(Real) * 8 << " order=" << order << '\n';
     const bool fourth = order == 4;
-    refinement("space", [&](int scale) { return manufactured<Real>(rectangle(scale), order, 16, false); },
-               fourth ? 3.65 : 1.8, fourth ? 4.25 : 2.2, fourth ? 1e-4 : 0.01, fourth ? 0.00025 : 0.025);
-    refinement("time", [&](int scale) { return temporal<Real>(order, 8 * scale); }, 1.8, 2.2, 0.001, 0.001);
-    refinement("loss", [&](int scale) { return manufactured<Real>(rectangle(1), order, 12 * scale, true); },
-               0.75, 1.25, 0.01, 0.025);
+    refinement("space", [&](int scale) {
+        return manufactured<Real>(rectangle(scale), order, 16, false, execution);
+    }, fourth ? 3.65 : 1.8, fourth ? 4.25 : 2.2, fourth ? 1e-4 : 0.01, fourth ? 0.00025 : 0.025);
+    refinement("time", [&](int scale) { return temporal<Real>(order, 8 * scale, execution); },
+               1.8, 2.2, 0.001, 0.001);
+    refinement("loss", [&](int scale) {
+        return manufactured<Real>(rectangle(1), order, 12 * scale, true, execution);
+    }, 0.75, 1.25, 0.01, 0.025);
     for (std::size_t n : {16, 32, 64}) {
-        const double near_axis = phase_speed<Real>(order, n, 1, 7);
-        const double diagonal = phase_speed<Real>(order, n, 5, 5);
+        const double near_axis = phase_speed<Real>(order, n, 1, 7, execution);
+        const double diagonal = phase_speed<Real>(order, n, 5, 5, execution);
         std::cout << "directional_split=" << diagonal - near_axis << '\n';
         require(diagonal > near_axis, "Unexpected ordering of phase speeds");
     }
-    long_run<Real>(order);
-    free_decay<Real>(order);
+    long_run<Real>(order, execution);
+    free_decay<Real>(order, execution);
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        Execution execution = Execution::reference;
+        if (argc > 1) {
+            const std::string_view mode = argv[1];
+            if (argc == 2 && mode == "cuda-baseline") execution = Execution::cuda_baseline;
+            else if (argc == 2 && mode == "cuda") execution = Execution::cuda;
+            else throw std::invalid_argument("Expected cuda-baseline or cuda");
+            if (!wavesleuth::cuda_available()) return 77;
+            std::cout << "execution=" << mode << '\n';
+        }
         std::cout << std::setprecision(10);
         for (int order : {2, 4}) {
-            verify<double>(order);
-            verify<float>(order);
+            verify<double>(order, execution);
+            verify<float>(order, execution);
         }
     } catch (const std::exception& e) {
         std::cerr << "\nMode test failed: " << e.what() << '\n';

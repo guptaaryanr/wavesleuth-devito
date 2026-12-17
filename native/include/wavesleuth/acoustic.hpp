@@ -2,16 +2,37 @@
 
 #include <wavesleuth/material.hpp>
 
-#include <array>
 #include <cstddef>
+#include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace wavesleuth {
 
 enum class Boundary { zero_exterior, sponge, dirichlet };
 enum class ShotMode { simultaneous, sequential };
-enum class Execution { reference, optimized, openmp };
+enum class Execution { reference, optimized, openmp, cuda_baseline, cuda };
+
+struct CudaStatus {
+    bool compiled, available;
+    std::string description;
+};
+
+// Only the status/availability probes contact the driver.
+[[nodiscard]] CudaStatus cuda_status();
+[[nodiscard]] bool cuda_compiled() noexcept;
+[[nodiscard]] inline bool cuda_available() { return cuda_status().available; }
+
+namespace detail {
+template<class Real> class Device;
+struct CudaExperiment;
+template<class Real>
+struct Stencil {
+    std::size_t indices[4];
+    Real weights[4];
+};
+}  // namespace detail
 
 struct Grid2D {
     Shape2D shape;
@@ -62,11 +83,14 @@ class ForwardSolver;
 template<class Real>
 class WaveStepper {
 public:
-    explicit WaveStepper(Scheme scheme);
+    // Supports reference and both CUDA paths. GPU steps return a host view
+    // after each advance. Use ForwardSolver for device-resident shots.
+    explicit WaveStepper(Scheme scheme, Execution execution = Execution::reference);
+    ~WaveStepper();
     WaveStepper(const WaveStepper&) = delete;
     WaveStepper& operator=(const WaveStepper&) = delete;
-    WaveStepper(WaveStepper&&) noexcept = default;
-    WaveStepper& operator=(WaveStepper&&) noexcept = default;
+    WaveStepper(WaveStepper&&) noexcept;
+    WaveStepper& operator=(WaveStepper&&) noexcept;
 
     // Borrow the velocity during this call. Set material and start from rest.
     void set_velocity(std::span<const Real> velocity);
@@ -77,10 +101,14 @@ public:
 
 private:
     friend class ForwardSolver<Real>;
+    friend struct detail::CudaExperiment;
+    WaveStepper(Scheme scheme, Execution execution, bool shots);
+    void stage_mass(std::span<const Real> velocity);
     template<int Order> void step(std::span<const Real> forcing);
     Scheme scheme_;
     Real inv_dx2_, inv_dz2_, dt2_;
     std::vector<Real> mass_, damping_, previous_, current_, next_;
+    std::unique_ptr<detail::Device<Real>> device_;
     bool ready_{false};
 };
 
@@ -98,10 +126,8 @@ public:
              bool sample_receivers = true);
 
 private:
-    struct Stencil {
-        std::array<std::size_t, 4> indices;
-        std::array<Real, 4> weights;
-    };
+    friend struct detail::CudaExperiment;
+    using Stencil = detail::Stencil<Real>;
     [[nodiscard]] Stencil stencil(Point p) const;
     bool record(std::size_t shot, std::size_t n, std::span<Real> field,
                 ForwardResult<Real>& result) const noexcept;
