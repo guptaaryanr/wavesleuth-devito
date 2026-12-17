@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .backends import DEFAULT_BACKEND, require_forward_backend, summarize_backends
 from .inversion import grid_search_circle
 from .io import ensure_parent, load_json, load_world, save_json, save_world
 from .scoring import budgeted_challenge_score, score_reconstruction
@@ -28,8 +29,10 @@ def run_challenge(
     refine_levels: int = 1,
     noise_level: float | None = None,
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, Any]:
     """Run a deterministic mini challenge and return a summary."""
+    require_forward_backend(backend)
     challenge = str(name).strip().lower()
     if challenge not in {"circle-easy", "circle-noisy", "circle-budget"}:
         raise ValueError("Supported challenges: circle-easy, circle-noisy, circle-budget")
@@ -60,10 +63,14 @@ def run_challenge(
     report_path = reports / f"{challenge}_report.html"
 
     save_world(world, world_path)
-    simulate_world(world, out_path=str(run_path), save_wavefield=True, quiet=quiet, noise_level=used_noise, noise_seed=404)
+    observation_backend = simulate_world(
+        world, out_path=str(run_path), save_wavefield=True, quiet=quiet,
+        noise_level=used_noise, noise_seed=404, backend=backend,
+    ).backend
     reconstruction = grid_search_circle(
         run_path,
         out_path=recon_path,
+        backend=backend,
         candidate_grid_size=candidate_grid_size,
         refine_levels=refine_levels,
         mismatch_mode="differential",
@@ -83,6 +90,8 @@ def run_challenge(
     )
     summary = {
         "challenge": challenge,
+        "backend": reconstruction.get("backend", "unknown"),
+        "observation_backend": observation_backend,
         "world_path": str(world_path),
         "run_path": str(run_path),
         "reconstruction_path": str(recon_path),
@@ -111,8 +120,10 @@ def compare_acquisitions(
     mismatch_mode: str = "differential",
     metric: str = "l2",
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, Any]:
     """Run the same hidden circle world with several acquisition presets."""
+    require_forward_backend(backend)
     base_world = load_world(world_or_path) if isinstance(world_or_path, (str, Path)) else copy.deepcopy(world_or_path)
     root = Path(out_dir)
     worlds = root / "worlds"
@@ -133,10 +144,13 @@ def compare_acquisitions(
         run_path = runs / f"{preset}_obs.npz"
         recon_path = runs / f"{preset}_recon.json"
         save_world(world, world_path)
-        simulate_world(world, out_path=str(run_path), save_wavefield=False, quiet=quiet)
+        observation_backend = simulate_world(
+            world, out_path=str(run_path), save_wavefield=False, quiet=quiet, backend=backend
+        ).backend
         reconstruction = grid_search_circle(
             run_path,
             out_path=recon_path,
+            backend=backend,
             candidate_grid_size=candidate_grid_size,
             refine_levels=refine_levels,
             mismatch_mode=mismatch_mode,
@@ -149,6 +163,8 @@ def compare_acquisitions(
         n_forward = int(reconstruction.get("candidate_grid", {}).get("forward_runs", len(reconstruction.get("candidates", []))))
         row = {
             "preset": preset,
+            "backend": reconstruction.get("backend", "unknown"),
+            "observation_backend": observation_backend,
             "world_path": str(world_path),
             "run_path": str(run_path),
             "reconstruction_path": str(recon_path),
@@ -168,6 +184,8 @@ def compare_acquisitions(
         results.append(row)
 
     summary = {
+        "backend": summarize_backends(r["backend"] for r in results),
+        "observation_backend": summarize_backends(r["observation_backend"] for r in results),
         "kind": base_world.get("medium", {}).get("anomaly", {}).get("kind", "unknown"),
         "base_world": base_world.get("name", "unknown"),
         "presets": presets,

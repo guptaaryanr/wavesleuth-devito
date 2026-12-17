@@ -8,6 +8,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Iterable
 
+from .backends import DEFAULT_BACKEND, require_forward_backend
 from .blind import blind_observed_run, challenge_secret_digest, public_world_from_secret, secret_world_hashes
 from .exceptions import ValidationError
 from .inversion import grid_search_circle, grid_search_ellipse
@@ -470,6 +471,8 @@ def score_challenge_directory(
     result = {
         "schema_version": ARTIFACT_SCHEMA_VERSION,
         "challenge": summary.get("challenge", challenge_name),
+        "backend": reconstruction.get("backend", "unknown"),
+        "observation_backend": reconstruction.get("observation_backend", summary.get("observation_backend", "unknown")),
         "blind": bool(summary.get("blind", False)),
         "secret_world_path": str(secret_path),
         "secret_world_sha256": secret_hashes["secret_world_sha256"],
@@ -505,8 +508,10 @@ def run_challenge(
     quiet: bool = False,
     clean: bool = True,
     blind: bool = False,
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, Any]:
     """Run a named challenge and write a summary JSON."""
+    require_forward_backend(backend)
     root = Path(out_dir)
     cleaned_paths: list[str] = clean_challenge_output(root) if clean else []
     worlds = root / "worlds"
@@ -541,9 +546,10 @@ def run_challenge(
 
     t0 = perf_counter()
     simulation_run_path = secret_run_path if blind else run_path
-    simulate_world(
+    observation_backend = simulate_world(
         world,
         out_path=str(simulation_run_path),
+        backend=backend,
         save_wavefield=False,
         quiet=quiet,
         shot_mode=world["simulation"].get("shot_mode", "sequential"),
@@ -551,7 +557,7 @@ def run_challenge(
         receiver_dropout=float(settings["receiver_dropout"]),
         amplitude_jitter=float(settings["amplitude_jitter"]),
         time_jitter=float(settings["time_jitter"]),
-    )
+    ).backend
     if blind:
         blind_observed_run(secret_run_path, run_path, public_world)
         try:
@@ -563,6 +569,7 @@ def run_challenge(
             run_path,
             out_path=recon_path,
             cell_grid_size=int(settings.get("cell_grid_size", 6)),
+            backend=backend,
             max_active_cells=int(settings.get("max_active_cells", 5)),
             mismatch_mode=str(settings["mismatch_mode"]),
             metric=str(settings["metric"]),
@@ -573,6 +580,7 @@ def run_challenge(
         reconstruction = grid_search_ellipse(
             run_path,
             out_path=recon_path,
+            backend=backend,
             candidate_grid_size=int(settings["candidate_grid_size"]),
             refine_levels=int(settings["refine_levels"]),
             mismatch_mode=str(settings["mismatch_mode"]),
@@ -583,6 +591,7 @@ def run_challenge(
         reconstruction = grid_search_circle(
             run_path,
             out_path=recon_path,
+            backend=backend,
             candidate_grid_size=int(settings["candidate_grid_size"]),
             refine_levels=int(settings["refine_levels"]),
             mismatch_mode=str(settings["mismatch_mode"]),
@@ -630,6 +639,8 @@ def run_challenge(
     manifest = {
         "schema_version": ARTIFACT_SCHEMA_VERSION,
         "challenge": challenge,
+        "backend": reconstruction.get("backend", "unknown"),
+        "observation_backend": observation_backend,
         "difficulty": meta["difficulty"],
         "experimental": bool(meta["experimental"]),
         "blind": bool(blind),
@@ -654,6 +665,8 @@ def run_challenge(
     summary = {
         "schema_version": ARTIFACT_SCHEMA_VERSION,
         "challenge": challenge,
+        "backend": manifest["backend"],
+        "observation_backend": manifest["observation_backend"],
         "difficulty": meta["difficulty"],
         "experimental": bool(meta["experimental"]),
         "description": meta["description"],
@@ -731,6 +744,8 @@ def collect_leaderboard(paths: Iterable[str | Path]) -> list[dict[str, Any]]:
             row = {
                 "path": str(candidate),
                 "challenge": data.get("challenge"),
+                "backend": data.get("backend", "unknown"),
+                "observation_backend": data.get("observation_backend", "unknown"),
                 "difficulty": data.get("difficulty") or data.get("settings", {}).get("difficulty") or fallback_meta.get("difficulty"),
                 "experimental": bool(data.get("experimental", data.get("settings", {}).get("experimental", fallback_meta.get("experimental", False)))),
                 "blind": bool(data.get("blind", False)),

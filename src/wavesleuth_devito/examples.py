@@ -6,6 +6,7 @@ import copy
 from pathlib import Path
 from typing import Any, Iterable
 
+from .backends import DEFAULT_BACKEND, require_forward_backend, summarize_backends
 from .inversion import grid_search_circle
 from .io import load_world, save_json, save_world
 from .report import generate_html_report
@@ -29,8 +30,10 @@ def run_demo(
     search_radius: bool = False,
     search_velocity: bool = False,
     noise_level: float = 0.0,
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, Any]:
     """Run the tiny end-to-end WaveSleuth pipeline."""
+    require_forward_backend(backend)
     root = Path(out_dir)
     worlds = root / "worlds"
     runs = root / "runs"
@@ -47,17 +50,19 @@ def run_demo(
     recon_path = runs / "circle_recon.json"
 
     save_world(world, world_path)
-    simulate_world(
+    observation_backend = simulate_world(
         world,
         out_path=str(run_path),
+        backend=backend,
         save_wavefield=True,
         quiet=quiet,
         shot_mode="sequential",
         noise_level=noise_level,
-    )
+    ).backend
     reconstruction = grid_search_circle(
         run_path,
         out_path=recon_path,
+        backend=backend,
         candidate_grid_size=candidate_grid_size,
         refine_levels=refine_levels,
         mismatch_mode=mismatch_mode,
@@ -76,6 +81,8 @@ def run_demo(
     report_path = generate_html_report(recon_path, reports / "circle_report.html")
     final_score = score_reconstruction(world, reconstruction)
     return {
+        "backend": reconstruction.get("backend", "unknown"),
+        "observation_backend": observation_backend,
         "world_path": str(world_path),
         "run_path": str(run_path),
         "reconstruction_path": str(recon_path),
@@ -99,8 +106,10 @@ def compare_acquisitions(
     mismatch_mode: str = "differential",
     metric: str = "l2",
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, Any]:
     """Run the same hidden world under several acquisition presets."""
+    require_forward_backend(backend)
     preset_list = list(presets)
     base_world = load_world(world_path)
     root = Path(out_dir)
@@ -123,10 +132,14 @@ def compare_acquisitions(
         rpath = runs / f"{safe}_obs.npz"
         recon_path = runs / f"{safe}_recon.json"
         save_world(world, wpath)
-        simulate_world(world, out_path=str(rpath), save_wavefield=False, quiet=quiet, shot_mode=world["simulation"]["shot_mode"])
+        observation_backend = simulate_world(
+            world, out_path=str(rpath), save_wavefield=False, quiet=quiet,
+            shot_mode=world["simulation"]["shot_mode"], backend=backend,
+        ).backend
         reconstruction = grid_search_circle(
             rpath,
             out_path=recon_path,
+            backend=backend,
             candidate_grid_size=candidate_grid_size,
             refine_levels=refine_levels,
             mismatch_mode=mismatch_mode,
@@ -138,6 +151,8 @@ def compare_acquisitions(
         results.append(
             {
                 "preset": preset,
+                "backend": reconstruction.get("backend", "unknown"),
+                "observation_backend": observation_backend,
                 "world_path": str(wpath),
                 "run_path": str(rpath),
                 "reconstruction_path": str(recon_path),
@@ -150,6 +165,8 @@ def compare_acquisitions(
         )
 
     summary = {
+        "backend": summarize_backends(r["backend"] for r in results),
+        "observation_backend": summarize_backends(r["observation_backend"] for r in results),
         "world_path": str(world_path),
         "out_dir": str(root),
         "presets": preset_list,

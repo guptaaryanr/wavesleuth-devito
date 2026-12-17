@@ -11,6 +11,12 @@ there, and inspect why the reconstruction worked or failed.
 
 **Status:** v1.0.0 is the first stable release. The package, fresh artifact schema, canonical challenge suite, blind challenge flow, active sensing flow, and release tooling are versioned together.
 
+Development toward v2 starts with an optional [C++20 library and Python
+binding](docs/phase0.5/README.md). Both can convert a velocity field to
+squared slowness. Devito remains the default and only wave solver.
+The Python playground and its existing install commands work independently
+of the native build.
+
 ## What it is
 
 - a local CPU playground for small two dimensional acoustic inverse problems
@@ -321,6 +327,7 @@ reports, and checksums.
 - [`docs/FEATURE_MATRIX.md`](docs/FEATURE_MATRIX.md)
 - [`docs/V1_RELEASE_CHECKLIST.md`](docs/V1_RELEASE_CHECKLIST.md)
 - [Phase 0 numerical baseline, profiles and architecture decision](docs/phase0/README.md)
+- [Phase 0.5 architectural reconstruction and native engine foundations](docs/phase0.5/README.md)
 - [`docs/POST_V1_ROADMAP.md`](docs/POST_V1_ROADMAP.md)
 - [`CHANGELOG.md`](CHANGELOG.md)
 

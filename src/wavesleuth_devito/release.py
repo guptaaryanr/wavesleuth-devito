@@ -16,8 +16,9 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from .backends import DEFAULT_BACKEND, backend_capabilities, require_forward_backend, summarize_backends
 from .exceptions import ValidationError
-from .io import load_json, load_run_npz, world_from_run, save_json, ensure_parent
+from .io import backend_from_run, load_json, load_run_npz, world_from_run, save_json, ensure_parent
 from .metadata import PROJECT_NAME, __version__, base_metadata, ARTIFACT_SCHEMA_VERSION
 from .world import validate_world, velocity_model_from_world, anomaly_kind
 
@@ -82,6 +83,7 @@ def doctor_report(*, try_devito: bool = False) -> dict[str, Any]:
         },
         "package": {"name": PROJECT_NAME, "version": __version__, "version_tuple": list(version_tuple(__version__))},
         "modules": modules,
+        "backends": backend_capabilities(),
         "devito_import": devito_import,
         "notes": [
             "Devito is only required for simulation/inversion commands.",
@@ -193,6 +195,7 @@ def validate_run_file(path: str | Path) -> dict[str, Any]:
             n_receivers = None
         extra = {
             "world_name": world.get("name"),
+            "backend": backend_from_run(run),
             "world_kind": anomaly_kind(world),
             "trace_shape": list(traces.shape),
             "trace_layout": layout,
@@ -228,6 +231,8 @@ def validate_reconstruction_file(path: str | Path) -> dict[str, Any]:
         extra.update(
             {
                 "method": method,
+                "backend": recon.get("backend", "unknown"),
+                "observation_backend": recon.get("observation_backend", "unknown"),
                 "target_kind": recon.get("target_kind") or (recon.get("best_candidate", {}) or {}).get("kind"),
                 "best_candidate_keys": sorted((recon.get("best_candidate", {}) or {}).keys()),
                 "forward_runs": (recon.get("candidate_grid", {}) or {}).get("forward_runs"),
@@ -255,6 +260,8 @@ def validate_challenge_directory(path: str | Path, *, strict: bool = False) -> d
         extra.update(
             {
                 "challenge": challenge,
+                "backend": summary.get("backend", "unknown"),
+                "observation_backend": summary.get("observation_backend", "unknown"),
                 "blind": blind,
                 "difficulty": summary.get("difficulty"),
                 "physical_iou": summary.get("physical_score", {}).get("iou"),
@@ -314,6 +321,8 @@ def validate_active_directory(path: str | Path) -> dict[str, Any]:
         extra.update(
             {
                 "strategy": summary.get("strategy"),
+                "backend": summary.get("backend", "unknown"),
+                "observation_backend": summary.get("observation_backend", "unknown"),
                 "active_target_kind": summary.get("kind"),
                 "round_count": len(rounds) if isinstance(rounds, list) else None,
                 "initial_reconstruction_score": summary.get("initial_reconstruction_score"),
@@ -374,10 +383,12 @@ def run_release_challenge_suite(
     challenges: Iterable[str] = DEFAULT_RELEASE_CHALLENGES,
     quiet: bool = False,
     blind_ellipse: bool = False,
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, Any]:
     """Run the standard v0.9 challenge suite and write a suite summary."""
     from .challenge import collect_leaderboard, run_challenge
 
+    require_forward_backend(backend)
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
     challenge_names = [str(item) for item in challenges]
@@ -386,7 +397,7 @@ def run_release_challenge_suite(
     for name in challenge_names:
         challenge_dir = root / name
         blind = bool(blind_ellipse and name == "ellipse-easy")
-        summary = run_challenge(name, out_dir=challenge_dir, quiet=quiet, clean=True, blind=blind)
+        summary = run_challenge(name, out_dir=challenge_dir, quiet=quiet, clean=True, blind=blind, backend=backend)
         summaries.append(summary)
         output_dirs.append(str(challenge_dir))
     leaderboard = collect_leaderboard(output_dirs)
@@ -396,6 +407,8 @@ def run_release_challenge_suite(
         "release_schema_version": RELEASE_SCHEMA_VERSION,
         "suite": "standard-challenge-suite",
         "suite_version": __version__,
+        "backend": summarize_backends(s.get("backend", "unknown") for s in summaries),
+        "observation_backend": summarize_backends(s.get("observation_backend", "unknown") for s in summaries),
         "challenge_names": challenge_names,
         "challenge_dirs": output_dirs,
         "leaderboard": leaderboard,

@@ -1,4 +1,4 @@
-"""Devito-backed acoustic forward simulation."""
+"""Forward simulation, observation noise and the v1 compatibility API."""
 
 from __future__ import annotations
 
@@ -9,8 +9,10 @@ from typing import Any
 
 import numpy as np
 
-from .exceptions import DevitoUnavailableError, ValidationError
-from .geometry import grid_extent, grid_shape, grid_spacing, receiver_coordinates, source_coordinates
+from .backends import DEFAULT_BACKEND, ForwardConfig, create_forward_backend
+from .backends.devito import DevitoBackend, ricker_wavelet, sponge_damping
+from .exceptions import ValidationError
+from .geometry import check_points_inside_domain
 from .io import save_run_npz
 from .world import validate_world, velocity_model_from_world
 
@@ -27,85 +29,25 @@ class SimulationResult:
     final_wavefield: np.ndarray | None
     snapshots: np.ndarray | None
     world: dict[str, Any]
-    backend: str = "devito"
+    backend: str = "unknown"
     shot_mode: str = "simultaneous"
 
 
-def ricker_wavelet(frequency: float, time: np.ndarray, *, t0: float | None = None) -> np.ndarray:
-    """Return a Ricker wavelet sampled at `time`."""
-    frequency = float(frequency)
-    if frequency <= 0.0:
-        raise ValidationError("Ricker frequency must be positive.")
-    if t0 is None:
-        t0 = 1.5 / frequency
-    arg = np.pi * frequency * (np.asarray(time, dtype=np.float64) - float(t0))
-    arg2 = arg * arg
-    return ((1.0 - 2.0 * arg2) * np.exp(-arg2)).astype(np.float32)
-
-
 def estimate_cfl(world: dict[str, Any], velocity_model: np.ndarray | None = None) -> float:
-    """Estimate a simple 2D CFL number for the configured grid and velocity."""
-    validate_world(world)
-    dx, dz = grid_spacing(world)
-    dt = float(world["simulation"]["dt"])
-    if velocity_model is None:
-        velocity_model = velocity_model_from_world(world)
-    vmax = float(np.max(velocity_model))
-    return vmax * dt * float(np.sqrt((1.0 / dx**2) + (1.0 / dz**2)))
+    """Estimate the 2D CFL number for a world."""
+    config = ForwardConfig.from_world(world)
+    return config.cfl(velocity_model if velocity_model is not None else velocity_model_from_world(world))
 
 
 def validate_stability(world: dict[str, Any], velocity_model: np.ndarray | None = None) -> None:
-    """Raise if the configured time step is obviously too aggressive."""
-    cfl = estimate_cfl(world, velocity_model)
-    if cfl > 0.85:
-        raise ValidationError(
-            f"Estimated CFL number is {cfl:.3f}, which is too high for this simple solver. "
-            "Decrease simulation.dt, decrease velocity, or use a coarser/smaller model."
-        )
-
-
-def _import_devito() -> dict[str, Any]:
-    """Import Devito lazily so non-simulation commands work without it."""
-    try:
-        from devito import Eq, Function, Grid, Operator, SparseTimeFunction, TimeFunction, configuration, solve
-    except Exception as exc:
-        raise DevitoUnavailableError(
-            "Devito is required for simulation and inversion. Install it with: "
-            "python -m pip install -e '.[devito]' or python -m pip install devito"
-        ) from exc
-    return {
-        "Eq": Eq,
-        "Function": Function,
-        "Grid": Grid,
-        "Operator": Operator,
-        "SparseTimeFunction": SparseTimeFunction,
-        "TimeFunction": TimeFunction,
-        "configuration": configuration,
-        "solve": solve,
-    }
+    """Apply the historical CFL screen."""
+    config = ForwardConfig.from_world(world)
+    config.check_stability(velocity_model if velocity_model is not None else velocity_model_from_world(world))
 
 
 def sponge_damping_model(world: dict[str, Any]) -> np.ndarray:
-    """Return a simple quadratic sponge damping field for optional edge damping.
-
-    This is not a full PML. It is a conservative MVP sponge that reduces some
-    boundary reflections without pretending to be a production absorbing layer.
-    """
-    validate_world(world)
-    nx, nz = grid_shape(world)
-    sim = world.get("simulation", {})
-    if str(sim.get("boundary", "none")) != "sponge":
-        return np.zeros((nx, nz), dtype=np.float32)
-    width = int(sim.get("sponge_width", 0))
-    strength = float(sim.get("sponge_strength", 0.0))
-    if width <= 0 or strength <= 0.0:
-        return np.zeros((nx, nz), dtype=np.float32)
-    width = min(width, max(1, min(nx, nz) // 2 - 1))
-    ix = np.minimum(np.arange(nx), nx - 1 - np.arange(nx))[:, None]
-    iz = np.minimum(np.arange(nz), nz - 1 - np.arange(nz))[None, :]
-    dist = np.minimum(ix, iz).astype(np.float32)
-    taper = np.clip((float(width) - dist) / float(width), 0.0, 1.0)
-    return (strength * taper * taper).astype(np.float32)
+    """Return the reference quadratic sponge for a world."""
+    return sponge_damping(ForwardConfig.from_world(world))
 
 
 def _shift_1d_with_zeros(trace: np.ndarray, shift: int) -> np.ndarray:
@@ -194,121 +136,46 @@ def noise_config_from_world(world: dict[str, Any]) -> dict[str, float | int]:
     }
 
 
-class DevitoAcoustic2D:
-    """Reusable tiny 2D acoustic solver built directly from Devito primitives."""
+class DevitoAcoustic2D(DevitoBackend):
+    """Legacy direct solver. All configured sources fire together."""
 
     def __init__(self, world: dict[str, Any], *, save_wavefield: bool = False, quiet: bool = False) -> None:
-        validate_world(world)
-        self.world = json.loads(json.dumps(world))
-        self.save_wavefield = bool(save_wavefield)
-        self.quiet = bool(quiet)
-        self.nt = int(world["simulation"]["nt"])
-        self.dt = float(world["simulation"]["dt"])
-        self.space_order = int(world["simulation"].get("space_order", 4))
-        self.frequency = float(world["simulation"].get("source_frequency", 20.0))
-        self.time = (np.arange(self.nt, dtype=np.float32) * self.dt).astype(np.float32)
-        self.src_coords = source_coordinates(world)
-        self.rec_coords = receiver_coordinates(world)
-        self.velocity_shape = grid_shape(world)
-        self.extent = grid_extent(world)
-        self.devito = _import_devito()
-        self._build_operator()
-
-    def _build_operator(self) -> None:
-        d = self.devito
-        if self.quiet:
-            try:
-                d["configuration"]["log-level"] = "ERROR"
-            except Exception:
-                pass
-
-        Grid = d["Grid"]
-        Function = d["Function"]
-        TimeFunction = d["TimeFunction"]
-        SparseTimeFunction = d["SparseTimeFunction"]
-        Eq = d["Eq"]
-        Operator = d["Operator"]
-        solve = d["solve"]
-
-        self.grid = Grid(shape=self.velocity_shape, extent=self.extent, dtype=np.float32)
-        self.m = Function(name="m", grid=self.grid, space_order=self.space_order)
-        self.damp = Function(name="damp", grid=self.grid, space_order=0)
-        self.damp.data[:, :] = sponge_damping_model(self.world)
-        u_kwargs: dict[str, Any] = {
-            "name": "u",
-            "grid": self.grid,
-            "time_order": 2,
-            "space_order": self.space_order,
-        }
-        if self.save_wavefield:
-            u_kwargs["save"] = self.nt
-        self.u = TimeFunction(**u_kwargs)
-
-        self.src = SparseTimeFunction(name="src", grid=self.grid, npoint=self.src_coords.shape[0], nt=self.nt)
-        self.src.coordinates.data[:, :] = self.src_coords
-        source_signal = ricker_wavelet(self.frequency, self.time)
-        self.src.data[:, :] = source_signal[:, None]
-
-        self.rec = SparseTimeFunction(name="rec", grid=self.grid, npoint=self.rec_coords.shape[0], nt=self.nt)
-        self.rec.coordinates.data[:, :] = self.rec_coords
-
-        pde = self.m * self.u.dt2 + self.damp * self.u.dt - self.u.laplace
-        stencil = Eq(self.u.forward, solve(pde, self.u.forward))
-        src_term = self.src.inject(field=self.u.forward, expr=self.src * (self.dt**2) / self.m)
-        rec_term = self.rec.interpolate(expr=self.u.forward)
-        self.operator = Operator([stencil] + src_term + rec_term, name="wavesleuth_acoustic_forward")
+        config = ForwardConfig.from_world(world, shot_mode="simultaneous", save_wavefield=save_wavefield)
+        self.world = copy.deepcopy(world)
+        self.world["simulation"]["shot_mode"] = config.shot_mode
+        super().__init__(config, quiet=quiet)
 
     def run_for_source(self, velocity_model: np.ndarray, source_coordinate: np.ndarray | list[float] | tuple[float, float]) -> "SimulationResult":
         """Run a single-source shot by updating the sparse source coordinate."""
         if self.src_coords.shape[0] != 1:
             raise ValidationError("run_for_source requires a solver constructed with exactly one source point.")
         coord = np.asarray(source_coordinate, dtype=np.float32).reshape(1, 2)
+        check_points_inside_domain(self.world, coord, label="sources")
         self.src.coordinates.data[:, :] = coord
         old = self.src_coords.copy()
         self.src_coords = coord.copy()
         try:
-            return self.run(velocity_model)
+            result = self.run(velocity_model)
+            result.world["acquisition"]["sources"] = [{"x": float(coord[0, 0]), "z": float(coord[0, 1])}]
+            return result
         finally:
             self.src_coords = old
+            self.src.coordinates.data[:, :] = old
 
     def run(self, velocity_model: np.ndarray) -> SimulationResult:
-        """Run the forward model for `velocity_model`."""
-        vm = np.asarray(velocity_model, dtype=np.float32)
-        if vm.shape != self.velocity_shape:
-            raise ValidationError(f"Velocity model shape {vm.shape} does not match world grid {self.velocity_shape}.")
-        if not np.all(np.isfinite(vm)) or float(np.min(vm)) <= 0.0:
-            raise ValidationError("Velocity model must contain finite positive velocities.")
-        validate_stability(self.world, vm)
-
-        self.m.data[:, :] = (1.0 / (vm * vm)).astype(np.float32)
-        self.u.data[:] = 0.0
-        self.rec.data[:] = 0.0
-        self.operator(time=self.nt - 2, dt=self.dt)
-
-        traces = np.asarray(self.rec.data, dtype=np.float32).copy()
-        final_wavefield: np.ndarray | None = None
-        snapshots: np.ndarray | None = None
-        if self.save_wavefield:
-            full = np.asarray(self.u.data, dtype=np.float32)
-            final_wavefield = full[-1].copy()
-            stride = max(1, self.nt // 12)
-            snapshots = full[::stride].copy()
+        vm = self.config.prepare_velocity(velocity_model)
+        output = self.propagate(vm)
         return SimulationResult(
-            receiver_traces=traces,
+            receiver_traces=output.traces[0],
             time=self.time.copy(),
             velocity_model=vm.copy(),
             source_coordinates=self.src_coords.copy(),
             receiver_coordinates=self.rec_coords.copy(),
-            final_wavefield=final_wavefield,
-            snapshots=snapshots,
-            world=json.loads(json.dumps(self.world)),
+            final_wavefield=output.final_wavefield,
+            snapshots=output.snapshots,
+            world=copy.deepcopy(self.world),
+            backend=self.name,
         )
-
-
-def _single_source_world(world: dict[str, Any], source_coordinate: np.ndarray) -> dict[str, Any]:
-    single = copy.deepcopy(world)
-    single["acquisition"]["sources"] = [{"x": float(source_coordinate[0]), "z": float(source_coordinate[1])}]
-    return single
 
 
 class ForwardTraceEngine:
@@ -321,56 +188,37 @@ class ForwardTraceEngine:
         shot_mode: str | None = None,
         save_wavefield: bool = False,
         quiet: bool = False,
+        backend: str = DEFAULT_BACKEND,
     ) -> None:
-        validate_world(world)
-        self.world = json.loads(json.dumps(world))
-        self.mode = shot_mode or str(self.world.get("simulation", {}).get("shot_mode", "simultaneous"))
-        if self.mode not in {"simultaneous", "sequential"}:
-            raise ValidationError("shot_mode must be 'simultaneous' or 'sequential'.")
-        self.world.setdefault("simulation", {})["shot_mode"] = self.mode
-        self.src_coords = source_coordinates(self.world)
-        self.rec_coords = receiver_coordinates(self.world)
-        self.nt = int(self.world["simulation"]["nt"])
-        self.dt = float(self.world["simulation"]["dt"])
-        self.time = (np.arange(self.nt, dtype=np.float32) * self.dt).astype(np.float32)
-        self.save_wavefield = bool(save_wavefield)
-        if self.mode == "simultaneous" or self.src_coords.shape[0] == 1:
-            self.solver = DevitoAcoustic2D(self.world, save_wavefield=save_wavefield, quiet=quiet)
-            self._sequential = False
-        else:
-            single_world = _single_source_world(self.world, self.src_coords[0])
-            self.solver = DevitoAcoustic2D(single_world, save_wavefield=save_wavefield, quiet=quiet)
-            self._sequential = True
+        self.config = ForwardConfig.from_world(world, shot_mode=shot_mode, save_wavefield=save_wavefield)
+        self.mode = self.config.shot_mode
+        self.world = copy.deepcopy(world)
+        self.world["simulation"]["shot_mode"] = self.mode
+        self.src_coords = np.asarray(self.config.sources, dtype=np.float32)
+        self.rec_coords = np.asarray(self.config.receivers, dtype=np.float32)
+        self.nt, self.dt = self.config.nt, self.config.dt
+        self.time = self.config.time_axis()
+        self.save_wavefield = self.config.save_wavefield
+        self._single_gather = self.mode == "simultaneous" or self.src_coords.shape[0] == 1
+        self.solver = create_forward_backend(backend, self.config, quiet=quiet)
+        self.backend = self.solver.name
 
     def run(self, velocity_model: np.ndarray) -> SimulationResult:
-        """Run the engine for one velocity model."""
-        vm = np.asarray(velocity_model, dtype=np.float32)
-        if not self._sequential:
-            result = self.solver.run(vm)
-            result.source_coordinates = self.src_coords.copy()
-            result.receiver_coordinates = self.rec_coords.copy()
-            result.world = json.loads(json.dumps(self.world))
-            result.shot_mode = self.mode
-            return result
-
-        traces: list[np.ndarray] = []
-        final_wavefield: np.ndarray | None = None
-        snapshots: np.ndarray | None = None
-        for coord in self.src_coords:
-            result = self.solver.run_for_source(vm, coord)
-            traces.append(result.receiver_traces)
-            final_wavefield = result.final_wavefield
-            snapshots = result.snapshots
+        """Borrow one model and return independent arrays in the v1 layout."""
+        vm = self.config.prepare_velocity(velocity_model)
+        output = self.solver.propagate(vm)
+        output.validate(self.config)
         return SimulationResult(
-            receiver_traces=np.stack(traces, axis=0).astype(np.float32),
+            receiver_traces=output.traces[0] if self._single_gather else output.traces,
             time=self.time.copy(),
             velocity_model=vm.copy(),
             source_coordinates=self.src_coords.copy(),
             receiver_coordinates=self.rec_coords.copy(),
-            final_wavefield=final_wavefield,
-            snapshots=snapshots,
-            world=json.loads(json.dumps(self.world)),
+            final_wavefield=output.final_wavefield,
+            snapshots=output.snapshots,
+            world=copy.deepcopy(self.world),
             shot_mode=self.mode,
+            backend=self.backend,
         )
 
 
@@ -380,9 +228,10 @@ def simulate_traces_for_velocity_model(
     *,
     shot_mode: str | None = None,
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
 ) -> np.ndarray:
     """Return receiver traces for a supplied velocity model."""
-    engine = ForwardTraceEngine(world, shot_mode=shot_mode, save_wavefield=False, quiet=quiet)
+    engine = ForwardTraceEngine(world, shot_mode=shot_mode, save_wavefield=False, quiet=quiet, backend=backend)
     return engine.run(velocity_model).receiver_traces
 
 
@@ -393,18 +242,13 @@ def simulate_velocity_model(
     shot_mode: str | None = None,
     save_wavefield: bool = True,
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
 ) -> SimulationResult:
     """Run a supplied velocity model and return a complete simulation result."""
-    validate_world(world)
-    vm = np.asarray(velocity_model, dtype=np.float32)
-    validate_stability(world, vm)
-    mode = shot_mode or str(world.get("simulation", {}).get("shot_mode", "simultaneous"))
-    if mode not in {"simultaneous", "sequential"}:
-        raise ValidationError("shot_mode must be 'simultaneous' or 'sequential'.")
-    world_for_metadata = json.loads(json.dumps(world))
-    world_for_metadata.setdefault("simulation", {})["shot_mode"] = mode
-    engine = ForwardTraceEngine(world_for_metadata, shot_mode=mode, save_wavefield=save_wavefield, quiet=quiet)
-    return engine.run(vm)
+    engine = ForwardTraceEngine(
+        world, shot_mode=shot_mode, save_wavefield=save_wavefield, quiet=quiet, backend=backend
+    )
+    return engine.run(velocity_model)
 
 
 def _merge_noise_overrides(world: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
@@ -432,6 +276,7 @@ def simulate_world(
     out_path: str | None = None,
     save_wavefield: bool = True,
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
     shot_mode: str | None = None,
     noise_level: float | None = None,
     receiver_dropout: float | None = None,
@@ -439,7 +284,7 @@ def simulate_world(
     time_jitter: float | None = None,
     noise_seed: int | None = None,
 ) -> SimulationResult:
-    """Create the velocity model, run Devito, optionally add observation noise, and save a `.npz`."""
+    """Create the velocity model, simulate traces, optionally add observation noise, and save a `.npz`."""
     world_for_run = _merge_noise_overrides(
         world,
         {
@@ -458,6 +303,7 @@ def simulate_world(
         shot_mode=shot_mode,
         save_wavefield=save_wavefield,
         quiet=quiet,
+        backend=backend,
     )
     noise = noise_config_from_world(world_for_run)
     if any(float(noise[k]) > 0.0 for k in ("noise_level", "receiver_dropout", "amplitude_jitter", "time_jitter")):
@@ -470,7 +316,6 @@ def simulate_world(
             time_jitter=float(noise["time_jitter"]),
             seed=int(noise["seed"]),
         )
-        result.world = world_for_run
     if out_path is not None:
         save_simulation_result(result, out_path)
     return result
@@ -489,4 +334,5 @@ def save_simulation_result(result: SimulationResult, path: str) -> None:
         snapshots=result.snapshots,
         world_json=json.dumps(result.world, sort_keys=True),
         shot_mode=result.shot_mode,
+        backend=result.backend,
     )

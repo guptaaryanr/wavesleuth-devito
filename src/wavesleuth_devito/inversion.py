@@ -15,10 +15,11 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from .backends import DEFAULT_BACKEND
 from .blind import is_blind_public_world
 from .exceptions import UnsupportedWorldError, ValidationError
 from .geometry import candidate_axes, grid_extent
-from .io import array_string, load_run_npz, save_json, world_from_run
+from .io import backend_from_run, load_run_npz, observed_traces, save_json, world_from_run
 from .metadata import base_metadata
 from .scoring import center_error, probability_map_from_mismatch_map, score_circle_reconstruction, score_ellipse_reconstruction, trace_mismatch
 from .simulation import ForwardTraceEngine
@@ -42,14 +43,6 @@ def select_best_candidate(candidate_records: list[dict[str, Any]]) -> dict[str, 
     if not candidate_records:
         raise ValidationError("No candidate records were provided.")
     return min(candidate_records, key=lambda record: float(record["mismatch"]))
-
-
-def _shot_mode_from_run(run: dict[str, np.ndarray], observed: np.ndarray) -> str:
-    if "shot_mode" in run:
-        mode = array_string(run["shot_mode"], default="")
-        if mode in {"simultaneous", "sequential"}:
-            return mode
-    return "sequential" if observed.ndim == 3 else "simultaneous"
 
 
 def _candidate_grid_around(
@@ -243,6 +236,7 @@ def grid_search_circle(
     search_velocity: bool = False,
     max_candidates: int | None = None,
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
     mismatch_mode: str = "differential",
     metric: str = "l2",
     time_min: float | None = None,
@@ -272,7 +266,7 @@ def grid_search_circle(
     if anomaly_kind(world) != "circle":
         raise UnsupportedWorldError("The grid-search inversion currently supports circle worlds only.")
 
-    observed = np.asarray(run["receiver_traces"], dtype=np.float32)
+    observed, used_shot_mode = observed_traces(run, shot_mode)
     time = np.asarray(run["time"], dtype=np.float32)
     true_params = circle_parameters(world)
     if true_params is None:
@@ -326,11 +320,7 @@ def grid_search_circle(
     else:
         used_strategy = search_strategy
 
-    used_shot_mode = shot_mode or _shot_mode_from_run(run, observed)
-    if used_shot_mode not in {"simultaneous", "sequential"}:
-        raise ValidationError("shot_mode must be 'simultaneous' or 'sequential'.")
-
-    engine = ForwardTraceEngine(world, shot_mode=used_shot_mode, save_wavefield=False, quiet=quiet)
+    engine = ForwardTraceEngine(world, shot_mode=used_shot_mode, save_wavefield=False, quiet=quiet, backend=backend)
 
     margin = max(max(radii) * 1.10, 0.10 * min(float(world["grid"]["extent_x"]), float(world["grid"]["extent_z"])))
     background_traces: np.ndarray | None = None
@@ -690,6 +680,8 @@ def grid_search_circle(
     total_possible_per_joint_level = candidate_grid_size * candidate_grid_size * len(radii) * len(velocities)
     reconstruction: dict[str, Any] = {
         **base_metadata(),
+        "backend": getattr(engine, "backend", "unknown"),
+        "observation_backend": backend_from_run(run),
         "method": "grid-search",
         "run_path": str(run_path),
         "world_name": world.get("name", "unknown"),
@@ -889,6 +881,7 @@ def grid_search_ellipse(
     search_velocity: bool = False,
     max_candidates: int | None = None,
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
     mismatch_mode: str = "differential",
     metric: str = "l2",
     time_min: float | None = None,
@@ -910,7 +903,7 @@ def grid_search_ellipse(
     if anomaly_kind(world) != "ellipse":
         raise UnsupportedWorldError("ellipse-grid-search currently supports ellipse worlds only.")
 
-    observed = np.asarray(run["receiver_traces"], dtype=np.float32)
+    observed, used_shot_mode = observed_traces(run, shot_mode)
     time = np.asarray(run["time"], dtype=np.float32)
     true_params = ellipse_parameters(world)
     if true_params is None:
@@ -956,11 +949,7 @@ def grid_search_ellipse(
         raise ValidationError("mismatch_mode must be 'raw' or 'differential'.")
     metric = metric.lower()
 
-    used_shot_mode = shot_mode or _shot_mode_from_run(run, observed)
-    if used_shot_mode not in {"simultaneous", "sequential"}:
-        raise ValidationError("shot_mode must be 'simultaneous' or 'sequential'.")
-
-    engine = ForwardTraceEngine(world, shot_mode=used_shot_mode, save_wavefield=False, quiet=quiet)
+    engine = ForwardTraceEngine(world, shot_mode=used_shot_mode, save_wavefield=False, quiet=quiet, backend=backend)
     margin = max(max(rx_values + rz_values) * 1.15, 0.10 * min(float(world["grid"]["extent_x"]), float(world["grid"]["extent_z"])))
 
     background_traces: np.ndarray | None = None
@@ -1161,6 +1150,8 @@ def grid_search_ellipse(
 
     reconstruction: dict[str, Any] = {
         **base_metadata(),
+        "backend": getattr(engine, "backend", "unknown"),
+        "observation_backend": backend_from_run(run),
         "method": "ellipse-grid-search",
         "target_kind": "ellipse",
         "run_path": str(run_path),

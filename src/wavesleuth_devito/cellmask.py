@@ -13,9 +13,10 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from .backends import DEFAULT_BACKEND
 from .exceptions import ValidationError
 from .geometry import coordinate_mesh, grid_extent, grid_shape
-from .io import array_string, ensure_parent, load_json, load_run_npz, save_json, world_from_run
+from .io import backend_from_run, ensure_parent, load_json, load_run_npz, observed_traces, save_json, world_from_run
 from .metadata import ARTIFACT_SCHEMA_VERSION
 from .metadata import base_metadata
 from .scoring import iou_score, trace_mismatch
@@ -197,14 +198,6 @@ def score_mask_blocks_reconstruction(true_world: dict[str, Any], reconstruction:
     return result
 
 
-def _shot_mode_from_run(run: dict[str, np.ndarray], observed: np.ndarray) -> str:
-    if "shot_mode" in run:
-        mode = array_string(run["shot_mode"], default="")
-        if mode in {"simultaneous", "sequential"}:
-            return mode
-    return "sequential" if observed.ndim == 3 else "simultaneous"
-
-
 def _compare_traces(
     observed: np.ndarray,
     simulated: np.ndarray,
@@ -264,6 +257,7 @@ def greedy_cell_search_mask_blocks(
     max_active_cells: int | None = None,
     anomaly_velocity: float | None = None,
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
     mismatch_mode: str = "differential",
     metric: str = "l2",
     time_min: float | None = None,
@@ -286,14 +280,13 @@ def greedy_cell_search_mask_blocks(
 
     run = load_run_npz(run_path)
     world = world_from_run(run)
-    observed = np.asarray(run["receiver_traces"], dtype=np.float32)
+    observed, mode = observed_traces(run, shot_mode)
     time = np.asarray(run["time"], dtype=np.float32)
-    mode = shot_mode or _shot_mode_from_run(run, observed)
     velocity = float(anomaly_velocity if anomaly_velocity is not None else world.get("medium", {}).get("anomaly_velocity", 2.2))
     if velocity <= 0.0:
         raise ValidationError("anomaly_velocity must be positive.")
 
-    engine = ForwardTraceEngine(world, shot_mode=mode, save_wavefield=False, quiet=quiet)
+    engine = ForwardTraceEngine(world, shot_mode=mode, save_wavefield=False, quiet=quiet, backend=backend)
     background_model = background_velocity_model_from_world(world).astype(np.float32)
     baseline = engine.run(background_model).receiver_traces.astype(np.float32) if mismatch_mode == "differential" else None
 
@@ -366,6 +359,8 @@ def greedy_cell_search_mask_blocks(
     candidate_world = world_with_mask_blocks_candidate(world, active_cells=selected, anomaly_velocity=velocity, cell_grid_size=n, name="best_mask_blocks")
     reconstruction: dict[str, Any] = {
         **base_metadata(),
+        "backend": getattr(engine, "backend", "unknown"),
+        "observation_backend": backend_from_run(run),
         "schema_version": ARTIFACT_SCHEMA_VERSION,
         "method": "cell-search",
         "target_kind": "mask-blocks",

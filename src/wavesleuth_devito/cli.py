@@ -7,6 +7,7 @@ import json
 import sys
 from typing import Any
 
+from .backends import DEFAULT_BACKEND, FORWARD_BACKENDS
 from .challenge import SUPPORTED_CHALLENGES, collect_leaderboard, run_challenge, score_challenge_directory
 from .active import collect_active_leaderboard, run_active_demo
 from .release import (
@@ -274,6 +275,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_release_report.add_argument("--active-paths", nargs="*", default=[], help="Active-demo output dirs or summaries.")
     p_release_report.set_defaults(func=cmd_release_report)
 
+    for command in (p_simulate, p_invert, p_compare, p_challenge, p_demo, p_active, p_suite):
+        command.add_argument(
+            "--backend", choices=tuple(FORWARD_BACKENDS), default=DEFAULT_BACKEND,
+            help="Forward solver for this run (default: %(default)s).",
+        )
     return parser
 
 
@@ -302,6 +308,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
         out_path=args.out,
         save_wavefield=not args.no_wavefield,
         quiet=args.quiet,
+        backend=args.backend,
         shot_mode=args.shot_mode,
         noise_level=args.noise_level,
         receiver_dropout=args.receiver_dropout,
@@ -322,6 +329,7 @@ def cmd_invert(args: argparse.Namespace) -> int:
             max_active_cells=args.max_active_cells,
             anomaly_velocity=args.anomaly_velocity,
             quiet=args.quiet,
+            backend=args.backend,
             mismatch_mode=args.mismatch_mode,
             metric=args.metric,
             time_min=args.time_min,
@@ -347,6 +355,7 @@ def cmd_invert(args: argparse.Namespace) -> int:
             search_velocity=args.search_velocity,
             max_candidates=args.max_candidates,
             quiet=args.quiet,
+            backend=args.backend,
             mismatch_mode=args.mismatch_mode,
             metric=args.metric,
             time_min=args.time_min,
@@ -373,6 +382,7 @@ def cmd_invert(args: argparse.Namespace) -> int:
             search_velocity=args.search_velocity,
             max_candidates=args.max_candidates,
             quiet=args.quiet,
+            backend=args.backend,
             mismatch_mode=args.mismatch_mode,
             metric=args.metric,
             time_min=args.time_min,
@@ -392,6 +402,8 @@ def cmd_invert(args: argparse.Namespace) -> int:
     print(f"wrote {args.out}")
     _json_print(
         {
+            "backend": reconstruction.get("backend"),
+            "observation_backend": reconstruction.get("observation_backend"),
             "objective": reconstruction.get("objective"),
             "search": reconstruction.get("search"),
             "best_candidate": reconstruction["best_candidate"],
@@ -455,6 +467,7 @@ def cmd_compare_acquisition(args: argparse.Namespace) -> int:
         mismatch_mode=args.mismatch_mode,
         metric=args.metric,
         quiet=args.quiet,
+        backend=args.backend,
     )
     _json_print(summary)
     return 0
@@ -467,6 +480,7 @@ def cmd_challenge(args: argparse.Namespace) -> int:
         candidate_grid_size=args.candidate_grid_size,
         refine_levels=args.refine_levels,
         quiet=args.quiet,
+        backend=args.backend,
         clean=args.clean,
         blind=args.blind,
     )
@@ -498,6 +512,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
         search_velocity=args.search_velocity,
         noise_level=args.noise_level,
         quiet=args.quiet,
+        backend=args.backend,
     )
     _json_print(summary)
     return 0
@@ -515,6 +530,7 @@ def cmd_active_demo(args: argparse.Namespace) -> int:
         pool_preset=args.pool_preset,
         noise_level=args.noise_level,
         quiet=args.quiet,
+        backend=args.backend,
     )
     _json_print(summary)
     return 0
@@ -594,10 +610,13 @@ def cmd_challenge_suite(args: argparse.Namespace) -> int:
         args.out_dir,
         challenges=challenges,
         quiet=args.quiet,
+        backend=args.backend,
         blind_ellipse=args.blind_ellipse,
     )
     _json_print({
         "suite": summary.get("suite"),
+        "backend": summary.get("backend"),
+        "observation_backend": summary.get("observation_backend"),
         "out_dir": args.out_dir,
         "challenge_names": summary.get("challenge_names"),
         "leaderboard": summary.get("leaderboard"),

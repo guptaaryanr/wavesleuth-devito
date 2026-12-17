@@ -69,6 +69,7 @@ def save_run_npz(
     snapshots: np.ndarray | None,
     world_json: str,
     shot_mode: str | None = None,
+    backend: str | None = None,
 ) -> Path:
     """Save a simulation run as a compressed `.npz` file."""
     p = ensure_parent(path)
@@ -86,6 +87,8 @@ def save_run_npz(
     }
     if shot_mode is not None:
         payload["shot_mode"] = np.asarray(str(shot_mode))
+    if backend is not None:
+        payload["backend"] = np.asarray(str(backend))
     np.savez_compressed(p, **payload)
     return p
 
@@ -141,3 +144,22 @@ def world_from_run(run: dict[str, np.ndarray]) -> dict[str, Any]:
 
     validate_world(world)
     return world
+
+
+def backend_from_run(run: dict[str, np.ndarray]) -> str:
+    """Older observations carry no backend identity."""
+    return array_string(run.get("backend", "unknown"), default="unknown") or "unknown"
+
+
+def observed_traces(run: dict[str, np.ndarray], shot_mode: str | None) -> tuple[np.ndarray, str]:
+    """Match archived v1 and active-round observations to the public trace layout."""
+    observed = np.asarray(run["receiver_traces"], dtype=np.float32)
+    if shot_mode is None:
+        shot_mode = array_string(run.get("shot_mode", ""))
+        if shot_mode not in {"simultaneous", "sequential"}:
+            shot_mode = "sequential" if observed.ndim == 3 else "simultaneous"
+    if shot_mode not in {"simultaneous", "sequential"}:
+        raise ValidationError("shot_mode must be 'simultaneous' or 'sequential'.")
+    if observed.ndim == 3 and observed.shape[0] == 1:
+        observed = observed[0]
+    return observed, shot_mode

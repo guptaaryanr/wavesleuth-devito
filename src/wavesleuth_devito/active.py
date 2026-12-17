@@ -25,6 +25,7 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from .backends import DEFAULT_BACKEND, require_forward_backend, summarize_backends
 from .exceptions import UnsupportedWorldError, ValidationError
 from .geometry import grid_extent, receiver_coordinates
 from .inversion import grid_search_circle, grid_search_ellipse
@@ -302,12 +303,14 @@ def _invert_round(
     candidate_grid_size: int,
     refine_levels: int,
     quiet: bool,
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, Any]:
     kind = anomaly_kind(world)
     if kind == "circle":
         return grid_search_circle(
             run_path,
             out_path=recon_path,
+            backend=backend,
             candidate_grid_size=candidate_grid_size,
             refine_levels=refine_levels,
             mismatch_mode="differential",
@@ -319,6 +322,7 @@ def _invert_round(
         return grid_search_ellipse(
             run_path,
             out_path=recon_path,
+            backend=backend,
             candidate_grid_size=candidate_grid_size,
             refine_levels=refine_levels,
             mismatch_mode="differential",
@@ -576,8 +580,10 @@ def run_active_demo(
     pool_preset: str = "boundary-8",
     noise_level: float = 0.0,
     quiet: bool = False,
+    backend: str = DEFAULT_BACKEND,
 ) -> dict[str, Any]:
     """Run a small multi-round active-sensing demo."""
+    require_forward_backend(backend)
     if int(rounds) < 1:
         raise ValidationError("active-demo rounds must be at least 1.")
     if int(candidate_grid_size) < 2:
@@ -621,19 +627,21 @@ def run_active_demo(
         if not quiet:
             print(f"active round {round_number}/{rounds}: sources={len(source_history)}")
 
-        simulate_world(
+        observation_backend = simulate_world(
             current_world,
             out_path=str(run_path),
+            backend=backend,
             save_wavefield=False,
             quiet=quiet,
             shot_mode="sequential",
             noise_level=float(noise_level) if noise_level > 0.0 else None,
             noise_seed=7000 + round_number,
-        )
+        ).backend
         reconstruction = _invert_round(
             current_world,
             run_path,
             recon_path,
+            backend=backend,
             candidate_grid_size=int(candidate_grid_size),
             refine_levels=int(refine_levels),
             quiet=quiet,
@@ -677,6 +685,8 @@ def run_active_demo(
 
         record = {
             "round": int(round_number),
+            "backend": reconstruction.get("backend", "unknown"),
+            "observation_backend": observation_backend,
             "n_sources": int(len(current_world["acquisition"]["sources"])),
             "sources": [_copy_point(p) for p in current_world["acquisition"]["sources"]],
             "world_path": str(world_path),
@@ -702,6 +712,8 @@ def run_active_demo(
         **base_metadata(),
         "version": "0.7.2",
         "mode": "active-demo",
+        "backend": summarize_backends(r["backend"] for r in round_records),
+        "observation_backend": summarize_backends(r["observation_backend"] for r in round_records),
         "kind": kind,
         "strategy": strategy,
         "pool_preset": pool_preset,
@@ -783,6 +795,8 @@ def collect_active_leaderboard(paths: list[str | Path]) -> dict[str, Any]:
         unc = summary.get("final_uncertainty_summary", {}) or {}
         row = {
             "path": str(summary_path),
+            "backend": summary.get("backend", "unknown"),
+            "observation_backend": summary.get("observation_backend", "unknown"),
             "kind": summary.get("kind"),
             "strategy": summary.get("strategy"),
             "pool_preset": summary.get("pool_preset"),
@@ -847,8 +861,8 @@ try:
     if "_ws_v092_original_run_active_demo" not in globals() and "run_active_demo" in globals():
         _ws_v092_original_run_active_demo = run_active_demo
 
-        def run_active_demo(*args, **kwargs):
-            summary = _ws_v092_original_run_active_demo(*args, **kwargs)
+        def run_active_demo(*args, backend: str = DEFAULT_BACKEND, **kwargs):
+            summary = _ws_v092_original_run_active_demo(*args, backend=backend, **kwargs)
             if isinstance(summary, dict):
                 summary["version"] = __version__
                 summary["schema_version"] = ARTIFACT_SCHEMA_VERSION

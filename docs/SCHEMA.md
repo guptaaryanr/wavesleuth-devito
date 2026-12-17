@@ -15,6 +15,17 @@ value as the package version through `ARTIFACT_SCHEMA_VERSION` in
   current schema.
 - Artifacts produced by a newer schema are reported explicitly.
 
+## Execution provenance
+
+Phase 0.5 adds optional fields without changing the v1 schema or the world
+used for scoring. New simulation NPZ files store `backend` as a scalar
+string identifying the implementation that generated the traces.
+Reconstructions use `backend` for the forward predictions and
+`observation_backend` for the archived observations. Challenge manifests,
+summaries and active rounds keep both. Aggregates report `mixed` if the
+individual identities differ. Missing provenance in historical files reads
+as `unknown`. Loading an observation never selects a solver.
+
 ## Core artifacts
 
 ### World JSON
@@ -35,7 +46,8 @@ Sequential active artifacts use a stable trace layout:
 ```
 
 Ordinary single shot `simulate_world()` remains backward compatible and may
-return `(time, receiver)` in memory.
+return `(time, receiver)` in memory. Inversion accepts both forms of a
+single gather and leaves the archived layout intact.
 
 ### Reconstruction JSON
 
