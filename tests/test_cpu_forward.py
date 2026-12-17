@@ -1,7 +1,7 @@
 """Check CPU solver selection at the application boundary."""
 
-from dataclasses import asdict
 import sys
+from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -30,18 +30,17 @@ def test_openmp_missing_before_output_cleanup(tmp_path, monkeypatch):
 
 @pytest.mark.native
 @pytest.mark.parametrize("name", ["optimized", "openmp"])
-def test_cpu_api_and_archive(tmp_path, name):
-    module = pytest.importorskip("wavesleuth_native")
+def test_cpu_api_and_archive(native, tmp_path, name):
     world = make_default_world(acquisition="crossfire")
     world["grid"].update(nx=27, nz=33)
     world["simulation"].update(nt=11, dt=.004, source_frequency=60.)
-    compiled = name in module.forward_backends
+    compiled = name in native.forward_backends
     assert backend_capabilities()[name]["forward_compiled"] is compiled
     config = asdict(ForwardConfig.from_world(world, save_wavefield=True))
     if not compiled:
         assert name == "openmp"
         with pytest.raises(ValueError, match="WAVESLEUTH_ENABLE_OPENMP=ON"):
-            module.Forward32(**config, execution=name)
+            native.Forward32(**config, execution=name)
         return
 
     v = velocity_model_from_world(world)
@@ -51,8 +50,8 @@ def test_cpu_api_and_archive(tmp_path, name):
     for key in ("receiver_traces", "snapshots", "final_wavefield", "time", "source_coordinates"):
         np.testing.assert_array_equal(getattr(candidate, key), getattr(reference, key))
     speed = v.astype(np.float64)
-    baseline = module.Forward64(**config).propagate(speed)
-    results = module.Forward64(**config, execution=name).propagate(speed)
+    baseline = native.Forward64(**config).propagate(speed)
+    results = native.Forward64(**config, execution=name).propagate(speed)
     for observed, expected in zip(results, baseline):
         np.testing.assert_array_equal(observed, expected)
     source = save_world(world, tmp_path / "world.json")

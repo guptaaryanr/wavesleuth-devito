@@ -2,7 +2,7 @@
 # Run from the repository root. Pass toolkit-specific CMake options as arguments.
 set -euo pipefail
 unset WAVESLEUTH_CUDA_TEST_FAULT
-dir=build/phase3/diagnostic
+dir=build/diagnostic
 cmake -S . -B "$dir" "$@" -DCMAKE_BUILD_TYPE=Release \
     -DWAVESLEUTH_ENABLE_CUDA=ON -DWAVESLEUTH_CUDA_GUARDS=ON \
     -DWAVESLEUTH_ENABLE_OPENMP=OFF -DWAVESLEUTH_CUDA_FMA=OFF \

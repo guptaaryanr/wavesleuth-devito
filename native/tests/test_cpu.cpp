@@ -24,7 +24,7 @@ struct Errors {
     int comparisons{};
 };
 
-// Regression budgets and their rationale are in docs/phase2/verification.md.
+// Regression budgets and their rationale are in docs/verification.md.
 template<class T>
 void compare(const ForwardResult<T>& reference, const ForwardResult<T>& result,
              std::size_t nt, Errors& worst) {

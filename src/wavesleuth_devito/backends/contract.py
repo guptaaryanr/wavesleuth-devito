@@ -42,7 +42,7 @@ class ForwardConfig:
         extent = grid_extent(world)
 
         def positions(points: np.ndarray) -> tuple[tuple[float, float], ...]:
-            # Keep rounded v1 coordinates but pin an endpoint to its true extent.
+            # Keep rounded float32 coordinates but pin an endpoint to its true extent.
             # For example, float32(1.1) lies just outside a length of 1.1.
             x_end, z_end = np.asarray(extent, dtype=np.float32)
             return tuple((extent[0] if x == x_end else float(x),
@@ -77,7 +77,7 @@ class ForwardConfig:
         return float(np.max(velocity)) * self.dt * float(np.sqrt(1.0 / dx**2 + 1.0 / dz**2))
 
     def check_stability(self, velocity: np.ndarray) -> None:
-        # Preserve v1's screening threshold. High-order stencils can require a lower limit.
+        # High-order stencils can require a lower limit.
         cfl = self.cfl(velocity)
         if cfl > 0.85:
             raise ValidationError(

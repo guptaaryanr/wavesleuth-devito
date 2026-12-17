@@ -23,11 +23,6 @@ CIRCLES = np.array([
 ])
 
 
-@pytest.fixture(scope="module")
-def native():
-    return pytest.importorskip("wavesleuth_native")
-
-
 def solver(native, dtype, execution, mode="sequential", **options):
     if execution not in native.forward_backends:
         pytest.skip(f"Build lacks {execution}")

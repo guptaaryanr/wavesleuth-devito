@@ -1,7 +1,7 @@
 """Forward contract and dispatch tests, including optional runtime checks."""
 
-from dataclasses import FrozenInstanceError
 import sys
+from dataclasses import FrozenInstanceError
 
 import numpy as np
 import pytest
@@ -9,10 +9,17 @@ import pytest
 from wavesleuth_devito import backends, io
 from wavesleuth_devito.challenge import run_challenge
 from wavesleuth_devito.cli import main
-from wavesleuth_devito.exceptions import DevitoUnavailableError, ValidationError, WaveSleuthError
+from wavesleuth_devito.exceptions import (
+    DevitoUnavailableError,
+    ValidationError,
+    WaveSleuthError,
+)
 from wavesleuth_devito.inversion import grid_search_circle
-from wavesleuth_devito.release import doctor_report
-from wavesleuth_devito.simulation import DevitoAcoustic2D, ForwardTraceEngine, simulate_world
+from wavesleuth_devito.simulation import (
+    ForwardTraceEngine,
+    simulate_world,
+)
+from wavesleuth_devito.validation import doctor_report
 from wavesleuth_devito.world import make_default_world, velocity_model_from_world
 
 
@@ -24,25 +31,6 @@ def world():
     model["acquisition"]["sources"] = [{"x": 0.25, "z": 0.2}, {"x": 0.75, "z": 0.2}]
     model["acquisition"]["receivers"] = [{"x": 0.25, "z": 0.35}, {"x": 0.75, "z": 0.35}]
     return model
-
-
-class RecordingBackend:
-    name = "recording"
-
-    def __init__(self, config, *, quiet):
-        self.config = config
-        self.calls = 0
-
-    def propagate(self, velocity):
-        self.calls += 1
-        assert velocity.flags.c_contiguous and velocity.flags.aligned
-        assert velocity.dtype == np.float32
-        return backends.ForwardOutput(np.full(self.config.trace_shape, velocity.mean(), dtype=np.float32))
-
-
-@pytest.fixture
-def registered(monkeypatch):
-    monkeypatch.setitem(backends.FORWARD_BACKENDS, "alias", RecordingBackend)
 
 
 @pytest.mark.parametrize("mode,nsrc,shape", [
@@ -163,8 +151,7 @@ def test_numpy_material_contract():
 
 
 @pytest.mark.native
-def test_native_dispatch_matches_numpy():
-    pytest.importorskip("wavesleuth_native")
+def test_native_dispatch_matches_numpy(native):
     class CustomArray(np.ndarray):
         def __mul__(self, other):
             raise AssertionError("material conversion must use the underlying buffer")
@@ -176,7 +163,7 @@ def test_native_dispatch_matches_numpy():
 
 
 @pytest.mark.devito
-def test_reference_reuse_and_legacy_single_shots(world):
+def test_reference_reuse_and_independent_single_shots(world):
     pytest.importorskip("devito")
     vm = velocity_model_from_world(world)
     engine = ForwardTraceEngine(world, shot_mode="sequential", quiet=True, save_wavefield=True)
@@ -193,13 +180,11 @@ def test_reference_reuse_and_legacy_single_shots(world):
     np.testing.assert_array_equal(result.receiver_traces, again.receiver_traces)
     np.testing.assert_array_equal(result.snapshots, again.snapshots)
 
-    second = world["acquisition"]["sources"].pop()
-    world["simulation"]["shot_mode"] = "sequential"
-    direct = DevitoAcoustic2D(world, save_wavefield=True, quiet=True)
-    moved = direct.run_for_source(vm, [second["x"], second["z"]])
-    assert moved.world["simulation"]["shot_mode"] == moved.shot_mode == "simultaneous"
-    assert moved.world["acquisition"]["sources"][0]["x"] == second["x"]
-    np.testing.assert_array_equal(moved.receiver_traces, result.receiver_traces[1])
-    np.testing.assert_array_equal(moved.final_wavefield, result.final_wavefield)
-    direct.u.data_with_halo[:] = np.nan
-    np.testing.assert_array_equal(direct.run(vm).receiver_traces, result.receiver_traces[0])
+    # Poison the halo as well as the interior before workspace reuse.
+    engine.solver.u.data_with_halo[:] = np.nan
+    np.testing.assert_array_equal(engine.run(vm).receiver_traces, result.receiver_traces)
+    for index, source in enumerate(world["acquisition"]["sources"]):
+        world["acquisition"]["sources"] = [source]
+        single = ForwardTraceEngine(world, quiet=True, save_wavefield=True).run(vm)
+        np.testing.assert_array_equal(single.receiver_traces, result.receiver_traces[index])
+    np.testing.assert_array_equal(single.final_wavefield, result.final_wavefield)

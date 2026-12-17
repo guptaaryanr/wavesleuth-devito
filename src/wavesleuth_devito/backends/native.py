@@ -45,13 +45,11 @@ def require_native_forward(name: str = "native") -> ModuleType:
 class NativeBackend:
     """Use one compiled, reusable workspace with the application's float32 contract."""
 
-    name = "native"
-
-    def __init__(self, config: ForwardConfig, *, quiet: bool = False) -> None:
-        module = require_native_forward(self.name)
+    def __init__(self, config: ForwardConfig, *, name: str, quiet: bool = False) -> None:
+        self.name = name
+        module = require_native_forward(name)
         options = asdict(config)
-        if self.name != "native":
-            options["execution"] = self.name
+        options["execution"] = name
         try:
             self.solver = module.Forward32(**options)
         except (ValueError, TypeError, OverflowError) as exc:
@@ -70,19 +68,3 @@ class NativeBackend:
             raise ValidationError(f"Native propagation failed. {exc}") from exc
         except RuntimeError as exc:
             raise WaveSleuthError(f"{self.name} propagation failed. {exc}") from exc
-
-
-class OptimizedBackend(NativeBackend):
-    name = "optimized"
-
-
-class OpenMPBackend(NativeBackend):
-    name = "openmp"
-
-
-class CudaBaselineBackend(NativeBackend):
-    name = "cuda-baseline"
-
-
-class CudaBackend(NativeBackend):
-    name = "cuda"

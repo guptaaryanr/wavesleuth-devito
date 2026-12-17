@@ -26,7 +26,7 @@ SUPPORTED_BOUNDARIES = ("none", "sponge")
 
 
 def _single_acquisition() -> dict[str, list[dict[str, float]]]:
-    """One-source, top-receiver acquisition used by the original MVP."""
+    """One-source, top-receiver acquisition."""
     return {
         "sources": [{"x": 0.20, "z": 0.12}],
         "receivers": [

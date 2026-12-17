@@ -1,0 +1,238 @@
+# The serial acoustic scheme
+
+## Physical problem
+
+For small perturbations around rest, constant density $\rho$ and bulk
+modulus $B(x,z)$, linear momentum and compressibility give
+$\rho \mathbf v_t=-\nabla u$ and $u_t=-B\nabla\cdot\mathbf v$ for
+pressure $u$ and particle velocity $\mathbf v$. Differentiate the second
+equation in time and insert the first. With $c^2=B/\rho$, divide by
+$c^2$ and add prescribed forcing and a linear loss term,
+
+$$
+m u_{tt}+\eta u_t-\nabla^2u=s,\qquad m=c^{-2}>0,\qquad\eta\geq0 .
+$$
+
+The medium is isotropic, stationary during a shot and invariant out of plane.
+This omits variable-density fluxes, elastic modes and nonlinear effects.
+For length unit $L$, seconds and pressure unit $P$, $m$ has units
+$\mathrm{s}^2/L^2$, $\eta$ has $\mathrm{s}/L^2$ and $s$ has $P/L^2$.
+A two-dimensional point emitter describes a line in three dimensions.
+Matching a synthetic trace cannot establish a physical source calibration.
+
+## Derivation
+
+Use $x_i=i h_x$, $z_j=j h_z$ including both ends, $t_n=n k$.
+A symmetric second derivative has the form
+$[a_0 u_i+\sum_{r=1}^R a_r(u_{i-r}+u_{i+r})]/h^2$.
+Taylor expansion cancels odd powers. Constants require
+$a_0+2\sum a_r=0$, curvature requires $\sum r^2 a_r=1$, and cancelling
+the fourth moment requires $\sum r^4 a_r=0$. Hence
+
+| Radius | Centre | First neighbours | Second neighbours | Leading derivative error |
+|---|---:|---:|---:|---|
+| 1 | −2 | 1 | 0 | $h^2 u^{(4)}/12$ |
+| 2 | −5/2 | 4/3 | −1/12 | $-h^4 u^{(6)}/90$ |
+
+Add independent x and z contributions to obtain $L_h$ with five or nine
+points. The stencil has no diagonal neighbours. It needs one or two layers
+of exterior data. Define $K=-L_h$. The centred acceleration has error
+$k^2 u_{tttt}/12+O(k^4)$. For dissipation choose the forward velocity
+$(u^{n+1}-u^n)/k$ so that the new increment sees the loss. The error
+is $k u_{tt}/2+O(k^2)$, which reduces the time order wherever loss is
+present. Multiplication by $k^2$ gives the local equation
+
+$$
+(m+k\eta)(u^{n+1}-u^n)=m(u^n-u^{n-1})+k^2(L_h u^n+s^n).
+$$
+
+All quantities on the right are available. Divide pointwise, then rotate
+three planes. The differential residual is the sum of the time errors
+weighted by $m,\eta$ minus the two spatial derivative errors. For smooth
+solutions in the stable regime expect order two in time without loss,
+one with loss and order two or four in space. A discontinuous material,
+a singular emitter, a boundary closure or interpolation can dominate
+these estimates. Measure them separately.
+
+For initial displacement $g$ and velocity $b$, take $u^0=g$ and
+$u^1=g+kb+k^2(L_hg+s^0-\eta b)/(2m)$ or supply two exact initial
+planes to isolate propagation error. A quiet shot starts with two zero
+planes. A pressure-release wall fixes both end nodes to zero and uses
+odd exterior reflection, e.g. $u_{-1}=-u_1$. Sine modes are exact
+eigenvectors of this discrete closure. Zero extension outside the grid
+instead updates the edge nodes themselves. That closure reflects too,
+with different effective wall positions. A quadratic sponge adds loss
+inside the domain. Its finite width and the impedance change can both
+leave reflections. Reflection must be measured for the chosen pulse.
+
+## Stability, energy and dispersion
+
+Consider first constant $c$, no forcing and no loss. For a plane wave with
+$\theta_d=\xi_d h_d$ and $q_d=\sin^2(\theta_d/2)$, the symbol of $K$ is
+
+$$
+\lambda=4\sum_{d=x,z}\frac{q_d(1+\alpha q_d)}{h_d^2},
+\qquad\alpha=0\ \text{or}\ 1/3
+$$
+
+for orders two and four respectively. The temporal characteristic polynomial
+is $r^2-(2-c^2 k^2\lambda)r+1=0$. Unit-modulus roots require
+$c^2k^2\lambda\le4$. Exclude equality because the repeated root $-1$
+admits linear growth. Maximising over both directions gives the sufficient
+restriction
+
+$$
+C=c_{\max} k\sqrt{h_x^{-2}+h_z^{-2}}
+< (1+\alpha)^{-1/2} = 1 \ \text{or}\ \sqrt{3}/2.
+$$
+
+For heterogeneous media write the diagonal matrices $M,D$ for $m,\eta$,
+$v^+=(u^{n+1}-u^n)/k$, $v^-=(u^n-u^{n-1})/k$,
+$\bar v=(v^++v^-)/2$. Since $v^+=\bar v+k\delta_{tt}u/2$,
+the update is centred in velocity with effective mass $\hat M=M+kD/2$.
+Dot with $\bar v$ and use symmetry of $K$ to obtain
+
+$$
+E^{n+1/2}=\tfrac12\langle v^+,\hat M v^+\rangle+
+\tfrac12\langle u^n,K u^{n+1}\rangle,\qquad
+\frac{E^{n+1/2}-E^{n-1/2}}{k}
+=\langle s^n,\bar v\rangle-\langle\bar v,D\bar v\rangle .
+$$
+
+The inner product includes cell area. Writing the potential term in terms
+of the midpoint field replaces the kinetic matrix by
+$\hat M-k^2 K/4$. Both closures are symmetric on the free nodes.
+Odd-reflected Dirichlet modes obey the symbol bound. Zero extension
+restricts the infinite stencil to a principal submatrix, with the same
+upper bound by extending vectors by zero. Thus the maximum-speed criterion
+makes the energy positive and loss dissipative even for variable $m$.
+The finite-grid limit can be slightly larger. The check is conservative.
+
+For a resolved Fourier component, $\omega_h=(2/k)\arcsin(ck\sqrt\lambda/2)$.
+The phase speed is $\omega_h/|\boldsymbol\xi|$ and group velocity is its
+frequency gradient with respect to wave vector. Axial and oblique waves
+of equal wavelength see different symbols. At small wavenumbers the
+negative spatial phase error competes with a positive time error.
+A single fixed-CFL refinement can hide the spatial order or cancel errors.
+Use exact modal frequencies to separate the effects.
+
+## Acquisition
+
+For fractional cell coordinates $(a,b)$ use the tensor product of
+$(1-a,a)$ and $(1-b,b)$. The four weights sum to one, reproduce affine
+fields and place the centroid at the requested position. At an upper end
+use the last cell with fractional position one. Sampling is the transpose
+of deposition for unweighted Euclidean products. For a point of fixed
+integrated strength $Q(t)$, discretising a spatial delta requires
+$s_{ij}=Q w_{ij}/(h_xh_z)$. Omitting that factor instead specifies a
+grid load whose integrated strength changes with resolution. Dense
+manufactured forcing uses the former update equation with physical
+source density supplied at each node. Use a smooth Ricker pulse
+$(1-2p^2)e^{-p^2}$, $p=\pi f(t-1.5/f)$, for the shot experiments.
+
+Physical modelling error remains even in a converged solve. Truncation can
+be measured by refinement against a smooth exact solution, implementation
+error by independent stencil, mode and bookkeeping checks, and roundoff by
+repeating the same discrete problem at two precisions. A backend comparison
+alone cannot separate them.
+
+## Survey convention
+
+Use $d=\eta$ and $W_s$ for the sparse vector of the four source weights.
+The dense right-hand side above is zero during a shot. The sparse kick
+comes **after** the damped update, with no area factor. Relative to
+a dense load of equal nodal amplitude, this increases the local kick by
+$1+k\eta/m$ in a sponge. Each corner uses its own mass.
+
+Collect the terms multiplying the new field. The resulting update,
+including WaveSleuth's subsequent source injection and sampling, is
+
+$$
+\begin{aligned}
+\tilde u^{n+1} &= u^n + \frac{m (u^n-u^{n-1})+k^2 L_h u^n}{m+kd},\\
+u^{n+1} &= \tilde u^{n+1} + \frac{k^2}{m}\sum_s W_s q_s(nk),\\
+r_p[n] &= W_p^T u^{n+1}.
+\end{aligned}
+$$
+
+All divisions by spatial fields are pointwise. In particular, a source in
+the sponge still uses $k^2/m$. The generated Devito code embeds the **construction**
+value of $k^2$ as a float literal (`2.25e-6F` on the challenges), while
+the stencil takes a runtime `dt`. A different time step requires rebuilding
+the source samples and operator. The acceleration is second-order in time
+for smooth fields. The damping difference is first-order wherever $d>0$.
+
+* **Space and boundaries.** Every physical node, including an edge, gets
+  updated. With interior sources, exterior halo values stay zero. The plain
+  boundary therefore reflects waves. For `sponge`, let $b$ be the minimum
+  node distance to the four edges and $w$ the requested integer width capped
+  at $\lfloor\min(N_x,N_z)/2\rfloor-1$. For positive width and strength
+  $A$, $d=A\max(0,1-b/w)^2$. All other cases give zero. This taper acts
+  inside the physical grid and can still reflect. The circle and ellipse
+  challenges use $w=5$, $A=12$. The mask challenge disables the sponge.
+
+* **Indexing.** Start with $u^0=u^1=0$ and a zero receiver array. The
+  operator runs $n=1,\ldots,N_t-2$ inclusive. Trace row $n$ is labelled
+  $nk$ but samples the **newly injected field at index $n+1$**. Source
+  samples 0 and $N_t-1$ are unused. Trace rows 0 and $N_t-1$ stay zero
+  before observation noise. For `circle-easy` the final field is at index
+  359 and the final computed receiver row is 358. This offset matters for
+  arrival times and compatibility tests.
+
+## Storage and shot semantics
+
+Devito generated C with float32 fields, coordinates, arithmetic and scalar
+parameters. The local compiler flags included `-O3 -march=native -ffast-math`
+and the kernel enabled denormal flushing. Expect rounding differences across
+compilers. The dense loop traverses `x` then contiguous `z`, followed by sparse
+injection and receiver loops **every step**. The three loops correspond to
+Devito profiler sections 0, 1 and 2.
+
+| Devito buffer for one circle-easy shot | Allocated float32 shape | Bytes |
+| --- | --- | ---: |
+| `u` rolling or saved | (3,60,60) or (360,60,60) | 43,200 or 5,184,000 |
+| `m` | (60,60) | 14,400 |
+| `damp` | (52,52) | 10,816 |
+| `src`, `rec` | (360,1), (360,10) | 1,440 + 14,400 |
+| Point coordinates | (1,2), (10,2) | 8 + 80 |
+
+These arrays alone total 84,344 or 5,225,144 bytes. The four-node halo on
+each side of `m` and `u` exceeds the stencil radius of two. The wavefield
+view has byte strides (14,400, 240, 4). With saving off, plane indices
+wrap modulo three. With saving on, all times are allocated even though
+only a copy of the last field and snapshots every `max(1, nt // 12)` steps
+from index zero are returned.
+
+`simulate_world` applies any observation errors after propagation using
+a seeded NumPy generator, in order of multiplicative gains per shot/channel,
+integer zero-filled shifts per trace, receiver dropout shared across shots
+(at least one kept), then additive Gaussian noise scaled by global RMS.
+The RMS for entirely zero input defaults to 1, otherwise the scale uses
+a floor of $10^{-12}$. Dropped channels can therefore contain noise.
+Direct engine calls used for candidate predictions stay clean.
+[NPZ storage](../src/wavesleuth_devito/io.py) compresses float32 arrays,
+using empty arrays for absent fields, plus the world JSON and shot mode.
+
+### Two reproducible failures outside the canonical presets
+
+The optional `--probe-limits` flag of [check_forward_contract.py](../tools/check_forward_contract.py) reports diagnostics separately from
+the agreement checks.
+
+1. **Upper-edge injection.** Validation allows a source at $(1,0.5)$ on
+   a 17 × 17 unit grid. The sparse guard allows a neighbour one node beyond
+   the domain. Even a zero-weight contribution can divide by the zero
+   `m` halo there and contaminate the field. The probe returned 152
+   nonfinite trace samples out of 160. Use interior sources for Devito. Native deposition at the upper
+   endpoint uses the last legal cell with weight one.
+2. **High-order instability.** Validation rejects
+   $C=v_{\max} k\sqrt{h_x^{-2}+h_z^{-2}}>0.85$ irrespective of order.
+   For a homogeneous undamped Fourier mode with $-L_h$ eigenvalue
+   $\lambda$, the recurrence requires $k^2v^2\lambda\le4$.
+   Evaluating each one-dimensional stencil at alternating signs gives
+   $h^2\lambda_{\max}$ of $4$, $16/3$ and $272/45$ for orders 2, 4
+   and 6 on the infinite grid. Hence the corresponding limits on $C$
+   are 1, 0.8660 and 0.8135. In the 41 × 41 constant-velocity probe at
+   $C=0.84$, peak receiver magnitude over 128 samples was 0.0002447 at
+   order four and $1.60\times10^{13}$ at order six. Both passed the
+   guard. The true challenge models use order four at $C=0.2380$
+   (circle and ellipse) or 0.2473 (mask). Restrict comparisons to orders two and four.

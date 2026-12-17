@@ -152,7 +152,7 @@ def backend_from_run(run: dict[str, np.ndarray]) -> str:
 
 
 def observed_traces(run: dict[str, np.ndarray], shot_mode: str | None) -> tuple[np.ndarray, str]:
-    """Match archived v1 and active-round observations to the public trace layout."""
+    """Match archived and active-round observations to the public trace layout."""
     observed = np.asarray(run["receiver_traces"], dtype=np.float32)
     if shot_mode is None:
         shot_mode = array_string(run.get("shot_mode", ""))

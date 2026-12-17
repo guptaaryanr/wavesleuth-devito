@@ -1,4 +1,4 @@
-"""WaveSleuth-Devito: a small inverse-physics playground built on Devito."""
+"""Acoustic modelling and inverse problems in two dimensions."""
 
 from .metadata import ARTIFACT_SCHEMA_VERSION, PROJECT_NAME, __version__
 

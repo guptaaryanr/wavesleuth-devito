@@ -3,59 +3,60 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from functools import partial
 from importlib.util import find_spec
 
 import numpy as np
 
 from ..exceptions import ValidationError, WaveSleuthError
-from .contract import ForwardBackend, ForwardConfig, ForwardOutput
+from .contract import ForwardBackend, ForwardConfig
+from .contract import ForwardOutput as ForwardOutput
 from .devito import DevitoBackend
 from .native import (
-    CIRCLE_STRATEGIES, CudaBackend, CudaBaselineBackend, NativeBackend, OpenMPBackend, OptimizedBackend,
-    native_module, require_native_forward,
+    CIRCLE_STRATEGIES,
+    NativeBackend,
+    native_module,
+    require_native_forward,
 )
 
 DEFAULT_BACKEND = "devito"
+NATIVE_BACKENDS = ("native", "optimized", "openmp", "cuda-baseline", "cuda")
 FORWARD_BACKENDS = {
-    "devito": DevitoBackend, "native": NativeBackend,
-    "optimized": OptimizedBackend, "openmp": OpenMPBackend,
-    "cuda-baseline": CudaBaselineBackend, "cuda": CudaBackend,
+    DEFAULT_BACKEND: DevitoBackend,
+    **{name: partial(NativeBackend, name=name) for name in NATIVE_BACKENDS},
 }
+
+
+def _check_name(name: str) -> None:
+    if name not in FORWARD_BACKENDS:
+        raise ValidationError(f"Unknown forward backend {name!r}. Choose from {', '.join(FORWARD_BACKENDS)}.")
 
 
 def require_forward_backend(name: str) -> None:
     """Reject an unsupported request before a workflow starts writing files."""
-    if name not in FORWARD_BACKENDS:
-        raise ValidationError(
-            f"Unknown forward backend {name!r}. Choose from {', '.join(FORWARD_BACKENDS)}."
-        )
-    if issubclass(FORWARD_BACKENDS[name], NativeBackend):
+    _check_name(name)
+    if name in NATIVE_BACKENDS:
         require_native_forward(name)
 
 
 def create_forward_backend(name: str, config: ForwardConfig, *, quiet: bool) -> ForwardBackend:
-    require_forward_backend(name)
+    _check_name(name)
     return FORWARD_BACKENDS[name](config, quiet=quiet)
 
 
 def backend_capabilities() -> dict[str, dict]:
     """Describe supported operations and module discovery without loading a JIT."""
+    found = find_spec("wavesleuth_native") is not None
     capabilities = {
-        name: {"operations": operations, "module_found": find_spec(module) is not None}
-        for name, module, operations in (
-            ("devito", "devito", ["forward"]),
-            ("numpy", "numpy", ["squared_slowness"]),
-            ("native", "wavesleuth_native", ["squared_slowness", "forward"]),
-            ("optimized", "wavesleuth_native", ["forward"]),
-            ("openmp", "wavesleuth_native", ["forward"]),
-            ("cuda-baseline", "wavesleuth_native", ["forward"]),
-            ("cuda", "wavesleuth_native", ["forward"]),
-        )
+        "devito": {"operations": ["forward"], "module_found": find_spec("devito") is not None},
+        "numpy": {"operations": ["squared_slowness"], "module_found": True},
+        **{name: {"operations": ["forward"], "module_found": found} for name in NATIVE_BACKENDS},
     }
+    capabilities["native"]["operations"].insert(0, "squared_slowness")
     compiled = ()
     circles = False
     device = {"available": False, "description": "CUDA extension missing or built without CUDA"}
-    if capabilities["native"]["module_found"]:
+    if found:
         try:
             module = native_module()
             if hasattr(module, "Forward32"):
@@ -65,7 +66,7 @@ def backend_capabilities() -> dict[str, dict]:
                     device = module.cuda_status()
         except WaveSleuthError as exc:
             device["description"] = str(exc)
-    for name in ("native", "optimized", "openmp", "cuda-baseline", "cuda"):
+    for name in NATIVE_BACKENDS:
         capabilities[name]["forward_compiled"] = name in compiled
         if circles and name in compiled and name in CIRCLE_STRATEGIES.values():
             capabilities[name]["operations"].append("circle_grid")

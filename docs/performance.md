@@ -1,0 +1,398 @@
+# Performance and reproducibility
+
+A stencil kernel advances the field. A forward call additionally prepares
+a model and returns a survey. An inversion evaluates and ranks many such
+surveys. The challenge also creates its observation and writes the results.
+These boundaries produce very different speedups.
+
+* [CPU and CUDA propagation](propagation-performance.md) covers memory layout,
+  strong scaling, rooflines, launch overhead and Devito comparisons.
+* [Population experiments](population-performance.md) covers scheduling,
+  workspace size, GPU activity and reduction precision.
+* [Machine-readable measurements](../benchmarks/results/) contain the
+  trials, controls and numerical checks. Run commands from the checkout
+  root using the [build guide](build.md). Generate fresh data under
+  `runs/benchmarks`. The plotting commands below read the committed data.
+
+## Circle localisation
+
+The [current measurements](../benchmarks/results/inversion/challenge.csv)
+use one set of rendered public figures per challenge. Times are warm
+medians in milliseconds. Each speedup divides the individual optimised
+CPU median by the median for that method at the same timing boundary.
+
+| Execution | Fixed-data search | Search speedup | Observation + inversion | Whole challenge | Whole speedup |
+|---|---:|---:|---:|---:|---:|
+| Individual CPU | 901.88 | 1.00× | 943.90 | 1,796.44 | 1.00× |
+| Individual CUDA | 825.52 | 1.09× | 858.18 | 1,695.41 | 1.06× |
+| CPU over candidates | 262.71 | 3.43× | 286.37 | 1,168.14 | 1.54× |
+| Batched CUDA | 53.65 | 16.81× | 82.40 | 1,013.98 | 1.77× |
+
+The [individual times](../benchmarks/results/inversion/challenge-times.csv)
+include the shorter timer recorded by the application. For batched CUDA,
+about 0.93 s still lies outside observation and inversion. Rendering and
+output dominate this small problem. Timers exclude interpreter startup.
+
+All four methods selected (0.546, 0.500), attaining intersection over
+union (IoU) 0.800 and budgeted score 71.96. The winning objective
+was 0.40706659245341315 and the runner-up scored 0.8294089032852848.
+The [50 records](../benchmarks/results/inversion/challenge-ranks.csv) retained exactly the same ranks.
+Maximum absolute objective differences against individual CPU were
+zero for individual CUDA, 2.13 × 10⁻¹⁴ for OpenMP and 2.84 × 10⁻¹⁴
+for batched CUDA. The maximum absolute trace difference was zero for
+the observations, backgrounds and all 529,200 replayed prediction
+samples per method. The two population methods each needed two batches.
+
+### Variability across repetitions
+
+The [published measurement](../benchmarks/results/inversion/challenge-7d52cbc.csv)
+at `7d52cbc` rendered the report assets separately. Its whole-challenge
+medians were 2,524, 2,163 and 1,946 ms for serial, four CPU workers and
+batched CUDA. The corresponding speedups were 1.17× and 1.30×. Search
+alone sped up by 3.37× and 11.84×. The [underlying trials](../benchmarks/results/inversion/challenge-times-7d52cbc.csv)
+and [order control](../benchmarks/results/inversion/challenge-control-7d52cbc.csv)
+show GPU search drift even with the same code.
+
+A [second run at that revision](../benchmarks/results/inversion/challenge-repeat-7d52cbc.csv)
+repeated the default trials only. Its much slower serial challenge
+(4,075 ms) inflated relative CPU and GPU speedups to 2.01× and 2.31×
+(2,023 and 1,762 ms). A [matched repeat](../benchmarks/results/inversion/challenge-repeat.csv)
+with figure reuse took 1,978 ms serial, 1,195 ms on four workers and
+962 ms on batched CUDA. Whole-challenge speedups were 1.66× and 2.06×,
+with search speedups of 3.64× and 22.44×.
+
+Both runs with figure reuse were faster in absolute time for all three
+methods. Relative speedups increased against the published measurements
+and decreased against the repeat at `7d52cbc`. Trials ran sequentially
+on a shared laptop. Removing duplicate plots saves work outside the
+search, but these measurements cannot assign the entire difference to
+rendering.
+
+### Accuracy versus budget
+
+These are fixed-data searches. Each row reports joint search width per
+axis, additional refinement count, model solves including background,
+final centre spacing and the same physical results for CPU and GPU.
+
+| Width | Refinements | Solves | Spacing | Centre error | IoU | Objective | Score | CPU ms | Batched GPU ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5 | 1 | 50 | 0.046 | 0.020396 | 0.80000 | 0.407067 | 71.96 | 901.88 | 53.65 |
+| 5 | 2 | 74 | 0.0115 | 0.008078 | 0.92623 | 0.145745 | 82.84 | 1,407.47 | 64.88 |
+| 5 | 3 | 98 | 0.002875 | 0.001754 | 0.95833 | 0.078367 | 84.22 | 1,767.46 | 69.65 |
+| 9 | 1 | 162 | 0.0115 | 0.009394 | 0.90244 | 0.147733 | 73.40 | 3,032.44 | 110.53 |
+| 13 | 1 | 338 | 0.00511111 | 0.001197 | 0.95833 | 0.078367 | 65.03 | 6,294.08 | 142.99 |
+| 17 | 1 | 578 | 0.002875 | 0.002971 | 0.98319 | 0.003597 | 48.29 | 10,686.12 | 234.72 |
+
+The [order control](../benchmarks/results/inversion/challenge-control.csv)
+warms each width-five case once and runs all six permutations of one,
+two and three refinements. Each appears twice in each position. Medians
+were 48.22, 62.08 and 70.69 ms. Treat small differences with caution.
+
+At 98 solves the winner was (0.55175, 0.520125). This gave the best
+budgeted score of the cases tested. The 9 × 9 search had the same final
+spacing as two 5 × 5 refinements, yet the true x coordinate lay outside
+its refinement interval [0.454, 0.546]. The 13 × 13 winner was closer
+to truth than the 98-solve winner, but both rasterised to the same
+mask and yielded identical receiver samples.
+
+The 17 × 17 search improved IoU further, yet worsened centre error
+compared with 13 × 13. Its 577 unique parameter keys gave 559 distinct
+masks. Parameter resolution can exceed what this material grid can
+distinguish. All expanded searches preserved ranks, with maximum
+absolute objective change below 1.71 × 10⁻¹³ and zero difference in
+the winning predicted traces. The changes in accuracy came from
+evaluating more centres with the existing search. This noise-free,
+known-radius example gives no estimate of robustness under model
+error or measurement noise.
+
+### Measurement procedure
+
+Run `circle-easy` with four choices of execution.
+The individual paths use one optimised CPU core or CUDA for each model
+and a Python candidate loop. The other paths submit one
+population per level to four OpenMP workers over candidates or to CUDA
+with capacity for 25 candidates. The survey and forward recurrence
+stay fixed. The true centre is (0.55, 0.52) in a unit square, with
+known radius 0.12 and known speed 2.2 in a background of 1.5.
+The estimator receives three noise-free shots, 360 time samples per
+shot and ten receivers. Only the centre is unknown.
+
+Expanded searches vary either the width per axis or refinement count. Count raster masks separately from parameter keys.
+
+* Require exact numerical agreement of all float32 observations,
+  backgrounds and replayed predictions with the serial reference in
+  the strict build. Replay all 49 unique default models and the winner
+  for each expanded search. Extraction uses a fresh workspace outside
+  the timers. The CSV includes SHA-256 of C-order prediction bytes.
+* Recompute the objective from raw traces after float32 background
+  subtraction. Check every reported score against individual CPU
+  evaluation and every replay against its reported objective with
+  absolute and relative tolerances of `5e-11`. A sequential sum of
+  10,800 nonnegative terms has first-order relative rounding bound
+  about `1.2e-12` in double. This margin covers two such sums,
+  division and changes in reduction order across implementations.
+* Require identical candidate sequences, stable ranks including ties
+  and winners. Check the physical score and counts independently
+  against the saved challenge summary and native counters. The
+  [budgeted score](../src/wavesleuth_devito/scoring.py) here is
+  $100\,\mathrm{IoU}-20e/\sqrt 2-0.08N-3.75$ for Euclidean centre
+  error $e$ and inversion model count $N$. Elapsed time carries no
+  score penalty.
+* Measure the whole `run_challenge` call with a monotonic host clock,
+  including output cleanup, world, observation, inversion, plots,
+  HTML and scoring. Retain its shorter internal observation plus
+  inversion timer too. Separately time `grid_search_circle` on one
+  fixed optimised observation NPZ including the file read and all
+  search setup, without writing a reconstruction. This matches
+  the [profiling boundary](population-performance.md).
+* Each method runs in a fresh process. Discard one warm-up per
+  default timer then take medians of three challenges and five
+  searches. The extended cases follow the default searches in the
+  same warmed process with three trials each. Trials are sequential
+  and unrandomised. Small differences can reflect clock and load
+  variation.
+
+Use the strict CUDA extension with OpenMP. The driver pins single-threaded
+hosts to CPU 0, spreads four OpenMP workers, sets one OpenBLAS thread and
+`GOMP_SPINCOUNT=10000`, disables dynamic teams and unsets `OMP_WAIT_POLICY`.
+Use `--default-only` for the matched budget or `--quick` for a smoke test.
+The permutation control requires the full sweep. Use a separate
+`--directory` for each sweep.
+
+```bash
+export PYTHONPATH="$PWD/build/cuda/native" MPLBACKEND=Agg
+python -m benchmarks.inversion.challenge_batch
+python -m benchmarks.inversion.challenge_batch --control
+python -m benchmarks.cpu.plot_scaling
+python -m benchmarks.cuda.plot_gpu
+python -m benchmarks.inversion.plot_batch
+```
+
+## Measurement sources
+
+The unsuffixed challenge files above measure the shared-figure reporting
+path used in this tree. The other tables describe the following exact revisions. The
+commands in these guides run equivalent experiments with the current
+checkout. For the original experiments use the indicated source and driver
+revisions with the same environment.
+
+| Study | Revision |
+|---|---|
+| Devito baseline and [JIT profile](../benchmarks/results/reference/profile.json) | `d4d293e7f36872071a391159595b833ab7ead3d0`, checks recorded in `220b66f67c6177760b65392c52d24684c9485563` |
+| Serial, interop and [comparison](../benchmarks/results/reference/comparison.json) | `608e66d9680ce4d240786ee268292381b553bb79` |
+| SIMD, OpenMP and CPU calibration | `ef67b67e38e0470984dfc1e9713abe6041ac7c28` |
+| GPU calibration, kernels, forward comparisons and individual inversion | `031a8a9363fdf19f1ca75dac04934819d3030608` |
+| Native populations and application integration | `d026562e812aa1c214dabc4f0f58543372d23cbf` and `f8240f1d821075cbac9bf9883cedfe4365b21c29` |
+| Population experiment drivers, results and suffixed challenge samples | `7d52cbc55afeeabd237abf8a8dc3ac1609fe2a9f` |
+
+Use Python 3.12.3 with [pinned dependencies](../benchmarks/constraints.txt)
+and pybind11 3.1.0 for the native comparisons. Record compiler flags,
+CPU affinity, thread count, GPU architecture, runtime versions and
+underflow mode with new measurements. CSV timing columns specify their
+units. Whole calls use milliseconds, with separate microsecond or
+nanosecond diagnostics. The CPU scaling reader also accepts the recorded
+`seconds` field. Warm-up and sample counts depend on the unit of work.
+
+## Measurement host and calibration
+
+Measurements on 17 December 2026 used the following laptop and WSL guest.
+
+### Windows host and Linux guest
+
+Windows 11 Home reported a Core Ultra 9 185H with 16 cores and 22 logical
+processors on the Balanced power plan. [Intel's specification](https://www.intel.com/content/www/us/en/products/sku/236849/intel-core-ultra-9-processor-185h-24m-cache-up-to-5-10-ghz/specifications.html)
+gives the core types and frequency ranges. The cache sizes below come
+from the [Windows topology records](../benchmarks/results/cpu/windows-topology.txt) returned by
+[`GetLogicalProcessorInformationEx`](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlogicalprocessorinformationex).
+
+| Host core type | Cores × threads | Base / max turbo GHz | L1 data / instructions per core | Unified L2 |
+|---|---:|---:|---:|---|
+| Performance | 6 × 2 | 2.3 / 5.1 | 48 / 64 KiB | 2 MiB per core |
+| Efficient | 8 × 1 | 1.8 / 3.8 | 32 / 64 KiB | 2 MiB per four cores |
+| Low-power efficient | 2 × 1 | 1.0 / 2.5 | 32 / 64 KiB | 2 MiB for the pair |
+
+The Windows masks show six SMT pairs and ten single-thread cores, nine
+2 MiB L2 caches and a 24 MiB L3 shared by logical processors 0–19. The
+last two processors share an L2 outside that L3 mask. Cache lines are
+64 bytes. The host numbering has no established mapping to guest IDs.
+
+Windows `Get-CimInstance Win32_PhysicalMemory` reported eight 2 GiB
+devices, each 16 bits wide, split evenly across two controllers.
+SMBIOS type 35 denotes [LPDDR5](https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.8.0.pdf#page=104).
+At the configured 7,467 MT/s, an ideal transfer over all eight paths
+would give `7,467 × 10⁶ × 8 × 2 = 119.472 GB/s`. This assumes every
+transfer carries useful data. The CPU shares memory with the host.
+
+Ubuntu 24.04.5 on kernel `6.18.58.1-microsoft-standard-WSL2` reported
+7.47 GiB RAM, one NUMA node, CPUs 0–21 allowed and no further cgroup
+CPU or memory cap. `lscpu -e` grouped the virtual processors in 11
+adjacent pairs. Linux sysfs described a 48 KiB L1d, 64 KiB L1i and
+2 MiB L2 per pair, plus one 24 MiB L3 across all 22. In particular,
+the guest's 22 MiB aggregate L2 overstates the host's 18 MiB.
+Binding workers controls guest placement only.
+
+The guest reported 3,071.999 MHz and Windows CIM sampled 2,300 MHz.
+Neither establishes sustained per-core frequency. No CPU frequency
+driver, thermal zones or CPU performance monitoring unit were visible
+in the guest. A user-mode CPU-cycle request via `perf_event_open`
+returned `ENOENT`. Wall time includes preemption, host contention and
+any clock or thermal variation. There are no measured DRAM byte counts.
+
+### CPU calibration
+
+The [raw CSV](../benchmarks/results/cpu/hardware.csv) preserves nine timed trials per configuration
+after one warm-up trial in a fresh process. Entries below give medians
+and the middle 50% of trials in brackets, using the third and seventh
+sorted observations. The first eight rows use spread binding with the
+runtime's default spin count. The final three change only the spin
+count to 1,000. Times use `omp_get_wtime`.
+
+| Workers | Spin | Useful GB/s | FP32 GFLOP/s | μs per barrier |
+|---:|---|---:|---:|---:|
+| 1 | default | 16.69 [16.16, 18.78] | 69.79 [66.51, 70.62] | 0.16 [0.16, 0.16] |
+| 2 | default | 24.99 [23.61, 26.08] | 107.01 [105.45, 113.06] | 0.26 [0.23, 0.28] |
+| 4 | default | 47.44 [43.97, 48.73] | 247.91 [222.86, 280.20] | 0.49 [0.47, 0.51] |
+| 6 | default | 38.14 [37.57, 38.88] | 215.22 [196.20, 227.15] | 0.86 [0.81, 1.00] |
+| 8 | default | 43.11 [42.47, 45.23] | 221.30 [211.56, 237.67] | 0.90 [0.87, 0.94] |
+| 11 | default | 49.81 [48.09, 52.05] | 313.73 [299.62, 317.14] | 0.93 [0.91, 1.05] |
+| 16 | default | 41.37 [39.04, 43.38] | 393.83 [326.87, 417.09] | 3.09 [2.62, 7.25] |
+| 22 | default | 9.40 [8.33, 10.50] | 180.21 [167.30, 195.13] | 9,937.75 [9,180.15, 11,185.48] |
+| 8 | 1,000 | 45.12 [44.27, 46.10] | 285.57 [279.79, 320.24] | 20.44 [16.23, 38.06] |
+| 16 | 1,000 | 45.78 [43.97, 48.85] | 433.93 [399.41, 449.88] | 289.21 [262.11, 295.48] |
+| 22 | 1,000 | 44.29 [44.00, 44.56] | 458.37 [434.20, 475.80] | 441.54 [418.94, 597.19] |
+
+**Bandwidth.** Parallel static first touch initialises three 64 MiB
+arrays. Each timing includes a parallel region with three full passes
+of `a = b + 3c` and a barrier per pass. Counting two reads and a write
+gives 12 useful bytes per element. Disassembly shows packed multiply,
+add and ordinary `vmovups` stores. Allowing another 4 bytes for fetching
+each destination line before replacement gives an estimated 16 bytes.
+The 11-worker median then corresponds to 66.41 GB/s of modelled traffic.
+Use matching byte conventions on both sides of a roofline calculation.
+
+**Arithmetic.** Each worker performs 2²² iterations of eight independent
+FP32 vector FMAs. Disassembly confirms eight register-only
+`vfmadd132ps` instructions in the loop. This timing includes team
+entry, one CPU sample per worker, checksum reduction and exit. Equal
+work per worker leaves the team waiting for its slowest member. Treat
+the result as a workload-specific throughput measurement.
+
+**Scheduling.** With eight workers, close placement gave 38.87 GB/s,
+spread gave 43.11 and unbound gave 43.08. At two workers close beat
+spread, 28.00 versus 24.99. Each worker's sampled guest CPU stayed
+constant across all nine trials even in the two unbound runs. These
+samples cannot detect migrations between observations. Placement,
+asymmetric cores and changing load can all affect scaling.
+
+Each barrier timing divides a parallel region containing 2,048 empty
+barriers by that count, amortising team entry and exit. At 22 workers
+even the preliminary run exceeded 40 seconds, so both full-team cases
+use 64 barriers per trial. The large improvement at 22 workers with a
+lower [libgomp spin count](https://gcc.gnu.org/onlinedocs/libgomp/GOMP_005fSPINCOUNT.html)
+implicates waiting policy and scheduling when every vCPU is occupied.
+Shorter spinning also raises the barrier cost at 8 and 16 workers.
+The 22-worker result alone cannot justify a universal spin limit.
+
+### RTX 4070 Laptop GPU
+
+The WSL 2 host used Ubuntu 24.04.5, Windows
+WDDM driver 610.88, CUDA driver API 13.3, CUDA runtime 13.3.29,
+NVCC 13.3.73 and G++ 13.3. CUDA device 0 and `nvidia-smi -q` reported
+the following configuration.
+
+| Resource | Observed or architectural limit |
+|---|---|
+| Ada Lovelace, compute capability 8.9 | 36 streaming multiprocessors (SMs), 128 CUDA cores each |
+| Execution | 32 threads per warp, 1,024 threads per block, up to 1,536 threads or 48 warps and 24 blocks per SM |
+| Registers | 65,536 32-bit registers per SM and per block, 255 per thread |
+| Unified L1, texture and shared storage | 128 KiB per SM, up to 100 KiB shared, 48 KiB per block by default or 99 KiB dynamic with opt-in |
+| L2 | 32 MiB shared across SMs |
+| GDDR6 | 8 GiB installed, 8,187.5 MiB CUDA-visible, 7,054 MiB free at probe start |
+| Host link | PCIe 4.0 ×8, one asynchronous copy engine reported |
+
+The [Ada architecture](https://images.nvidia.com/aem-dam/Solutions/Data-Center/l4/nvidia-ada-gpu-architecture-whitepaper-V2.02.pdf)
+also supports FP16, BF16 and reduced-precision Tensor Core modes including
+TF32 and FP8. The scalar CUDA tests use FP32 and FP64, with a reported
+throughput ratio of 64 and a measured ratio of 62.7. The runtime's
+1,605 MHz clock attribute did not track boost. SM clocks sampled before
+and after the probe were 210 and 2,505 MHz, with temperatures of 55 and
+58 °C. At 2,505 MHz the ideal FP32 FMA rate would be 23.09 TFLOP/s.
+Clock and power settings were left unchanged.
+
+### CUDA calibration
+
+The [raw timings](../benchmarks/results/cuda/hardware.csv) include both CUDA events and elapsed
+host time. Values below are medians of nine trials after three warm-ups.
+Brackets give the third and seventh sorted rates. For transfers, wall
+time runs from before the start event through completion of the stop
+event, including any host staging. For device kernels the rate uses
+elapsed event time. A single stream serializes the operations.
+
+| Operation | Median ms | Rate [middle 50%] |
+|---|---:|---:|
+| Pageable host → device | 15.181 | 8.84 [7.58, 9.17] GB/s |
+| Pageable device → host | 14.376 | 9.34 [9.01, 10.02] GB/s |
+| Pinned host → device | 11.223 | 11.96 [11.96, 12.00] GB/s |
+| Pinned device → host | 10.882 | 12.33 [12.20, 12.52] GB/s |
+| Device copy kernel | 1.363 | 196.88 [195.35, 211.60] GB/s |
+| Device triad kernel | 1.973 | 204.06 [199.50, 219.80] GB/s |
+| FP32 FMA | 4.093 | 18,888.53 [17,797.61, 18,893.26] GFLOP/s |
+| FP64 FMA | 4.010 | 301.24 [283.91, 301.62] GFLOP/s |
+
+Each array spans 128 MiB. The device copy counts 8 useful bytes per
+element and the triad `c = a + 3b` counts 12. These rates estimate
+streaming bandwidth from logical traffic. The arithmetic probe launches
+576 blocks of 256 threads. Each thread runs eight independent FMA
+chains for 32,768 FP32 or 512 FP64 iterations, counting two FLOP per
+FMA. Disassembly confirmed 32 FFMA or DFMA instructions per four
+unrolled iterations. PTXAS reported no spills. The final triad is
+checked elementwise and the arithmetic outputs for finite positive values.
+
+Using the triad and FMA medians as empirical roofline limits places the
+balance points at 92.6 FP32 and 1.48 FP64 FLOP per byte. An array that
+fits in L2 can exceed this streaming rate. Divisions, dependencies and
+launch gaps can reduce achieved throughput. Even pinned transfers here
+are about 17 times slower than the device triad per useful byte, a
+reason to keep simulation state resident between steps.
+
+Nsight Systems 2026.1.3 supplied CUDA activity traces. Nsight Compute
+2026.2.1 returned `ERR_NVGPUCTRPERM` even for basic launch metrics.
+Actual cache transactions, bank conflicts and occupancy were unavailable.
+The disassembly tools were cuobjdump and nvdisasm 13.3.73. See the
+[verification limits](verification.md) for Compute Sanitizer on WDDM.
+
+### Repeat the machine probes
+
+The CPU probe uses AVX2 and FMA on x86-64. Adjust process masks and CUDA
+architecture for the target. Put `nvcc` and profiler tools on `PATH`.
+
+```bash
+set -eo pipefail
+dir=runs/benchmarks/cpu
+mkdir -p "$dir"
+g++ -std=c++20 -O3 -DNDEBUG -march=native -mprefer-vector-width=256 \
+    -ffp-contract=off -fopenmp -Wall -Wextra -Wpedantic benchmarks/cpu/machine.cpp -o "$dir/machine"
+objdump -Cd -Mintel "$dir/machine" > "$dir/disasm.txt"
+export OMP_DYNAMIC=false OMP_PLACES=threads
+unset OMP_WAIT_POLICY GOMP_SPINCOUNT
+probe_teams() {
+    local binding=$1
+    shift
+    for p in "$@"
+    do
+        OMP_PROC_BIND=$binding OMP_NUM_THREADS=$p "$dir/machine" |
+            awk -v b="$binding" -v s="${GOMP_SPINCOUNT:-default}" 'NR>1 {print b "," s "," $0}'
+    done
+}
+{
+    echo 'binding,spin,threads,trial,triad_ms,GB_s,fma_ms,GFLOP_s,barriers,barrier_us,guest_cpus'
+    probe_teams spread 1 2 4 6 8 11 16 22
+    probe_teams close 2 8
+    probe_teams false 2 8
+    GOMP_SPINCOUNT=1000 probe_teams spread 8 16 22
+} > "$dir/hardware.csv"
+dir=runs/benchmarks/cuda
+mkdir -p "$dir"
+nvcc -std=c++20 -O3 -arch=sm_89 -lineinfo -Xptxas=-v benchmarks/cuda/gpu_machine.cu -o "$dir/gpu_machine"
+"$dir/gpu_machine" > "$dir/hardware.csv"
+```

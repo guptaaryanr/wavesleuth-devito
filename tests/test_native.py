@@ -11,11 +11,6 @@ import pytest
 pytestmark = pytest.mark.native
 
 
-@pytest.fixture(scope="module")
-def native():
-    return pytest.importorskip("wavesleuth_native")
-
-
 def test_native_field_layout_and_ownership(native) -> None:
     assert native.backend == "native"
     velocity = np.array([[1.0, 1.5, 2.0], [2.5, 3.0, 4.0]], dtype=np.float32)

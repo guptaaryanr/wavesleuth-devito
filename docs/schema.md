@@ -1,0 +1,67 @@
+# Artifact reference
+
+[Package metadata](../src/wavesleuth_devito/metadata.py) supplies the version
+and artifact schema. Run `wavesleuth-devito validate --strict PATH ...`
+on individual worlds, NPZ files, reconstructions or challenge and active
+directories. Strict validation warns on manifest version differences. Strict checks
+also require a manifest for blind runs. Keep relative paths anchored at
+the working directory used to generate the run.
+
+## World and observation
+
+A world JSON describes the endpoint-inclusive grid and extents, medium
+and anomaly, source and receiver coordinates, and simulation settings.
+The [loader](../src/wavesleuth_devito/io.py) reads compressed NPZ files
+without pickle. Spatial arrays use x then z, with contiguous z.
+The application stores floating-point arrays as float32.
+
+| NPZ member | Meaning |
+|---|---|
+| `world_json`, `shot_mode`, `backend` | Embedded world, simultaneous or sequential acquisition, solver identity |
+| `receiver_traces`, `time` | (time, receiver) for a single gather or (shot, time, receiver) for several, and a 1D time axis |
+| `source_coordinates`, `receiver_coordinates` | (point, 2) in physical x, z units |
+| `velocity_model` | (nx, nz), background only in blind public files |
+| `final_wavefield`, `snapshots` | Last gather only, (nx, nz) and (frame, nx, nz), empty when absent |
+
+Simultaneous sources share one gather. Sequential active rounds retain
+the shot axis even with one source. Inversion accepts both single-gather
+layouts. See [time indexing and noise](numerics.md).
+
+## Reconstruction JSON
+
+`backend` identifies the predictor and `observation_backend` identifies
+the source of the observations. Loading an observation leaves solver
+selection to the caller. Aggregates can report `mixed`. Missing provenance
+reads as `unknown`. The options are `devito`, `native`, `optimized`,
+`openmp`, `cuda-baseline` and `cuda`.
+
+The reconstruction contains objective settings, search levels, candidates
+or selected cells, best parameters, misfit, and uncertainty and physical
+diagnostics where available. The last mismatch map need not include the
+global winner. For [native circle searches](inversion.md), `workload`
+records requested limits, capacity, workers, workspace bytes, submissions,
+timings and transfer bytes. `requested` counts submissions before budget
+truncation. `evaluated` includes `cache_hits`. `unique` counts new keys and
+`simulations` counts their independent gathers. `candidate_grid.forward_runs`
+includes any separate background solve.
+
+## Challenge directories and sharing
+
+* `challenge_manifest.json` lists the public inputs, difficulty and blind
+  status. **Only distribute the files listed in `shareable_public_files`.**
+  Keep `secret/`, scoring output and the rest of the directory private.
+* Public blind worlds set `blind` and `answer_hidden`, include
+  `blind_schema_version` and describe redactions in `blind_public_metadata`.
+  Shape hints can remain visible. Public observations omit saved fields.
+  The [redaction code](../src/wavesleuth_devito/blind.py) stores separate
+  SHA-256 hashes for file bytes and compact sorted-key JSON. The legacy
+  `secret_world_sha256` denotes the file digest when a file exists.
+* `challenge_summary.json` separates `physical_score` (also `score`) from
+  `challenge_score`, which charges for acquisition and inversion work.
+  Reports can recover missing velocity errors from stored parameters.
+* `suite_summary.json` collects results for `standard-challenge-suite`.
+  `suite_report.html` presents its validation and scores.
+* `active_summary.json` records source history, per-round trace shapes,
+  scores, uncertainty, final score and change. Its project, version,
+  schema, artifact schema and creation time also appear in the meta tags
+  of `reports/active_report.html`. Active demos include the answer.

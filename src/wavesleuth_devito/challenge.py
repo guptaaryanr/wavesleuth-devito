@@ -1,4 +1,4 @@
-"""Budgeted challenge helpers: the game loop layer."""
+"""Named inversion problems, scoring and challenge suites."""
 
 from __future__ import annotations
 
@@ -8,21 +8,48 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Iterable
 
-from .backends import DEFAULT_BACKEND, require_forward_backend
-from .blind import blind_observed_run, challenge_secret_digest, public_world_from_secret, secret_world_hashes
+from .backends import DEFAULT_BACKEND, require_forward_backend, summarize_backends
+from .blind import (
+    blind_observed_run,
+    is_blind_public_world,
+    public_world_from_secret,
+    secret_world_hashes,
+)
+from .cellmask import (
+    greedy_cell_search_mask_blocks,
+    visualize_mask_blocks_reconstruction,
+)
 from .exceptions import ValidationError
 from .inversion import grid_search_circle, grid_search_ellipse
-from .workload import check_workload
-from .cellmask import greedy_cell_search_mask_blocks, visualize_mask_blocks_reconstruction
 from .io import load_json, save_json, save_world
-from .metadata import ARTIFACT_SCHEMA_VERSION
-from .report import generate_html_report
-from .scoring import budgeted_challenge_score, score_reconstruction
+from .metadata import ARTIFACT_SCHEMA_VERSION, __version__, base_metadata
+from .report import generate_html_report, generate_suite_report
+from .scoring import budgeted_challenge_score, score_reconstruction, score_summary
 from .simulation import simulate_world
-from .visualization import visualize_reconstruction, visualize_run, visualize_uncertainty, visualize_world
-from .world import acquisition_preset, make_default_world, make_demo_world, validate_world
+from .validation import validate_artifact_paths
+from .visualization import (
+    visualize_reconstruction,
+    visualize_run,
+    visualize_uncertainty,
+    visualize_world,
+)
+from .workload import check_workload
+from .world import (
+    acquisition_preset,
+    make_default_world,
+    make_demo_world,
+    validate_world,
+)
 
 SUPPORTED_CHALLENGES = ("circle-easy", "circle-noisy", "circle-limited-angle", "circle-radius-velocity", "circle-radius-velocity-staged", "ellipse-easy", "mask-cell-easy")
+
+DEFAULT_CHALLENGES = (
+    "circle-easy",
+    "ellipse-easy",
+    "circle-radius-velocity-staged",
+    "mask-cell-easy",
+)
+
 
 CHALLENGE_METADATA: dict[str, dict[str, Any]] = {
     "circle-easy": {
@@ -77,7 +104,7 @@ CHALLENGE_METADATA: dict[str, dict[str, Any]] = {
         "description": "Coarse mask/image reconstruction challenge.",
         "notes": [
             "The hidden target is a blocky coarse-cell mask rather than a parametric circle or ellipse.",
-            "The baseline greedily adds cells and verifies each candidate with Devito.",
+            "The baseline greedily adds cells and verifies each candidate with the selected solver.",
         ],
     },
 }
@@ -126,12 +153,7 @@ def make_challenge_world(challenge: str) -> tuple[dict[str, Any], dict[str, Any]
                 "sponge_strength": 0.0,
             }
         )
-        # v0.8.2: calibrated easy mask baseline. The sponge-boundary v0.8
-        # challenge exposed a real limitation of greedy cell search, but it
-        # was too brittle for the first mask/image milestone.
-        # v0.8.3: mask-cell-easy uses amplitude-sensitive differential traces.
-        # The normalized objective is useful elsewhere, but it made this
-        # first coarse-mask milestone select weak/wrong cell impostors.
+        # Channel normalization suppresses the amplitude contrast that distinguishes cells.
         settings.update({
             "method": "cell-search",
             "cell_grid_size": 6,
@@ -202,8 +224,6 @@ def _compact_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
-
-
 def _drop_none_leaderboard_fields(row: dict[str, Any]) -> dict[str, Any]:
     """Remove non-applicable optional fields from leaderboard rows."""
     optional = {
@@ -216,14 +236,9 @@ def _drop_none_leaderboard_fields(row: dict[str, Any]) -> dict[str, Any]:
     }
     return {key: value for key, value in row.items() if not (key in optional and value is None)}
 
-def _stable_challenge_score_from_summary(data: dict[str, Any]) -> dict[str, Any]:
-    """Return the stable budgeted challenge score from a saved summary.
 
-    Some historical summaries stored a runtime-penalized score. Leaderboards should
-    display the stable current score when the required reconstruction and budget
-    fields are available, without forcing users to rerun every challenge just to
-    get the cleaned scoring formula.
-    """
+def _stable_challenge_score_from_summary(data: dict[str, Any]) -> dict[str, Any]:
+    """Recompute scores that included a runtime penalty when budgets are available."""
     stored = data.get("challenge_score", {})
     reconstruction_score = data.get("physical_score", data.get("score", {}))
     if not isinstance(stored, dict) or not isinstance(reconstruction_score, dict):
@@ -256,13 +271,7 @@ def _rounded(value: Any, digits: int = 3) -> float | None:
 
 
 def _backfill_velocity_score_fields(data: dict[str, Any], summary_path: Path | None = None) -> dict[str, Any]:
-    """Return reconstruction score with velocity diagnostics when recoverable.
-
-    Historical challenge summaries may not include velocity-error
-    fields. When a reconstruction JSON is available, derive those fields from its
-    embedded true_center and best_candidate entries so old summaries display
-    cleaner leaderboards without forcing an immediate rerun.
-    """
+    """Recover missing velocity diagnostics from the associated reconstruction."""
     score = data.get("physical_score", data.get("score", {}))
     result: dict[str, Any] = dict(score) if isinstance(score, dict) else {}
     if result.get("velocity_error") is not None and result.get("relative_velocity_error") is not None:
@@ -280,31 +289,17 @@ def _backfill_velocity_score_fields(data: dict[str, Any], summary_path: Path | N
                 if path.exists():
                     recon = load_json(path)
                     break
-            except Exception:
-                recon = {}
+            except (OSError, ValueError, ValidationError):
+                continue
 
     if not recon:
         recon = data.get("reconstruction", {}) if isinstance(data.get("reconstruction"), dict) else {}
 
-    true = recon.get("true_center", {}) if isinstance(recon.get("true_center"), dict) else {}
-    best = recon.get("best_candidate", data.get("best_candidate", {}))
-    if not isinstance(best, dict):
-        best = {}
-    try:
-        true_velocity = float(true["anomaly_velocity"] if "anomaly_velocity" in true else true["velocity"])
-        predicted_velocity = float(best["anomaly_velocity"] if "anomaly_velocity" in best else best["velocity"])
-    except (KeyError, TypeError, ValueError):
-        return result
-
-    velocity_error = abs(predicted_velocity - true_velocity)
-    relative_velocity_error = velocity_error / max(abs(true_velocity), 1.0e-12)
-    result.setdefault("true_anomaly_velocity", true_velocity)
-    result.setdefault("predicted_anomaly_velocity", predicted_velocity)
-    result.setdefault("velocity_error", velocity_error)
-    result.setdefault("anomaly_velocity_error", velocity_error)
-    result.setdefault("relative_velocity_error", relative_velocity_error)
-    result.setdefault("relative_anomaly_velocity_error", relative_velocity_error)
-    return result
+    return score_summary({
+        "physical_score": result,
+        "true_center": recon.get("true_center"),
+        "best_candidate": recon.get("best_candidate", data.get("best_candidate")),
+    })
 
 
 def _remove_generated_path(path: Path, root: Path) -> str | None:
@@ -337,6 +332,7 @@ def clean_challenge_output(root: str | Path) -> list[str]:
                 root_path / "worlds" / f"{name}.json",
                 root_path / "runs" / f"{name}_obs.npz",
                 root_path / "runs" / f"{name}_secret_obs.npz",
+                root_path / "secret" / f"{name}_secret_obs.npz",
                 root_path / "runs" / f"{name}_recon.json",
                 root_path / "public" / f"{name}_public_world.json",
                 root_path / "secret" / f"{name}_secret_world.json",
@@ -360,7 +356,6 @@ def clean_challenge_output(root: str | Path) -> list[str]:
         if item is not None:
             removed.append(item)
     return removed
-
 
 
 def _first_existing(paths: Iterable[Path]) -> Path | None:
@@ -455,6 +450,8 @@ def score_challenge_directory(
         raise ValidationError(f"No secret/open world file found under {root}.")
 
     true_world = load_json(secret_path)
+    if is_blind_public_world(true_world):
+        raise ValidationError("Scoring a blind challenge requires its secret world.")
     secret_hashes = secret_world_hashes(true_world, secret_path)
     reconstruction = load_json(recon_path)
     physical_score = score_reconstruction(true_world, reconstruction)
@@ -482,9 +479,6 @@ def score_challenge_directory(
         "reconstruction_path": str(recon_path),
         "physical_score": physical_score,
         "challenge_score": challenge_score,
-        "schema_notes": [
-            "v0.9 preferred fields: physical_score is reconstruction quality; challenge_score is the budgeted game score.",
-        ],
         "score": physical_score,
     }
     if update_reconstruction:
@@ -547,7 +541,7 @@ def run_challenge(
     secret_world_path = secret_dir / f"{challenge}_secret_world.json" if blind else None
     manifest_path = root / "challenge_manifest.json"
     run_path = runs / f"{challenge}_obs.npz"
-    secret_run_path = runs / f"{challenge}_secret_obs.npz"
+    secret_run_path = secret_dir / f"{challenge}_secret_obs.npz"
     recon_path = runs / f"{challenge}_recon.json"
     save_world(public_world, world_path)
     if blind:
@@ -570,10 +564,7 @@ def run_challenge(
     ).backend
     if blind:
         blind_observed_run(secret_run_path, run_path, public_world)
-        try:
-            secret_run_path.unlink()
-        except OSError:
-            pass
+        secret_run_path.unlink()
     if settings.get("method") == "cell-search":
         reconstruction = greedy_cell_search_mask_blocks(
             run_path,
@@ -626,14 +617,15 @@ def run_challenge(
     if blind:
         visualize_world(world, secret_dir / "answer_world.png")
     visualize_run(run_path, figures / "traces.png")
-    if reconstruction.get("method") == "cell-search" or reconstruction.get("target_kind") == "mask-blocks":
-        visualize_mask_blocks_reconstruction(reconstruction, figures / "reconstruction.png")
-    else:
-        visualize_reconstruction(reconstruction, figures / "reconstruction.png")
+    plot = visualize_mask_blocks_reconstruction if reconstruction["method"] == "cell-search" else visualize_reconstruction
+    plot(reconstruction, figures / "reconstruction.png")
     if blind:
-        visualize_reconstruction(private_answer_reconstruction(reconstruction, world), secret_dir / "reconstruction_answer.png")
+        plot(private_answer_reconstruction(reconstruction, world), secret_dir / "reconstruction_answer.png")
     visualize_uncertainty(reconstruction, figures / "uncertainty.png")
-    report_path = generate_html_report(recon_path, reports / "report.html")
+    report_path = generate_html_report(
+        recon_path, reports / "report.html",
+        figures={key: figures / f"{key}.png" for key in ("world", "reconstruction", "uncertainty", "traces")},
+    )
 
     score = score_reconstruction(world, reconstruction)
     secret_hashes = secret_world_hashes(world, secret_world_path) if blind else {
@@ -649,7 +641,6 @@ def run_challenge(
         n_receivers=len(world["acquisition"]["receivers"]),
         runtime_seconds=runtime,
     )
-    secret_digest = secret_hashes["secret_world_sha256"]
     manifest = {
         "schema_version": ARTIFACT_SCHEMA_VERSION,
         "challenge": challenge,
@@ -787,3 +778,47 @@ def collect_leaderboard(paths: Iterable[str | Path]) -> list[dict[str, Any]]:
     for row in rows:
         row.pop("_sort_key", None)
     return rows
+
+
+def run_challenge_suite(
+    out_dir: str | Path,
+    *,
+    challenges: Iterable[str] = DEFAULT_CHALLENGES,
+    quiet: bool = False,
+    blind_ellipse: bool = False,
+    backend: str = DEFAULT_BACKEND,
+) -> dict[str, Any]:
+    """Run the standard challenge suite and write a suite summary."""
+
+    require_forward_backend(backend)
+    root = Path(out_dir)
+    challenge_names = [str(item) for item in challenges]
+    if not challenge_names or any(name not in SUPPORTED_CHALLENGES for name in challenge_names):
+        raise ValidationError(f"Choose one or more challenges from {SUPPORTED_CHALLENGES}.")
+    summaries: list[dict[str, Any]] = []
+    output_dirs: list[str] = []
+    for name in challenge_names:
+        challenge_dir = root / name
+        blind = bool(blind_ellipse and name == "ellipse-easy")
+        summary = run_challenge(name, out_dir=challenge_dir, quiet=quiet, clean=True, blind=blind, backend=backend)
+        summaries.append(summary)
+        output_dirs.append(str(challenge_dir))
+    leaderboard = collect_leaderboard(output_dirs)
+    validation = validate_artifact_paths(output_dirs)
+    suite = {
+        **base_metadata(),
+        "suite": "standard-challenge-suite",
+        "suite_version": __version__,
+        "backend": summarize_backends(s.get("backend", "unknown") for s in summaries),
+        "observation_backend": summarize_backends(s.get("observation_backend", "unknown") for s in summaries),
+        "challenge_names": challenge_names,
+        "challenge_dirs": output_dirs,
+        "leaderboard": leaderboard,
+        "validation": validation,
+        "summaries": summaries,
+    }
+    save_json(suite, root / "suite_summary.json")
+    generate_suite_report(
+        root / "suite_report.html", challenge_rows=leaderboard, active_rows=[], validation=validation
+    )
+    return suite

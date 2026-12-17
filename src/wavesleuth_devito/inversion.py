@@ -1,12 +1,4 @@
-"""Simple search-based inversion routines.
-
-v0.4 keeps the original joint grid search but adds a staged search strategy for
-circle inversions where radius and anomaly velocity are unknown. The staged path
-first searches for plausible centers with nominal physics, keeps a small top-K
-set, then searches radius/velocity locally. This avoids the v0.3 failure mode
-where weak, small impostor anomalies could win globally before the center was
-well localized.
-"""
+"""Joint and staged grid searches for circular and elliptical anomalies."""
 
 from __future__ import annotations
 
@@ -16,12 +8,24 @@ from typing import Any, Sequence
 import numpy as np
 
 from .backends import DEFAULT_BACKEND
-from .blind import is_blind_public_world
+from .blind import hidden_answer_score, is_blind_public_world
 from .exceptions import UnsupportedWorldError, ValidationError
 from .geometry import candidate_axes, grid_extent
-from .io import backend_from_run, load_run_npz, observed_traces, save_json, world_from_run
+from .io import (
+    backend_from_run,
+    load_run_npz,
+    observed_traces,
+    save_json,
+    world_from_run,
+)
 from .metadata import base_metadata
-from .scoring import center_error, probability_map_from_mismatch_map, score_circle_reconstruction, score_ellipse_reconstruction, trace_mismatch
+from .scoring import (
+    center_error,
+    probability_map_from_mismatch_map,
+    score_circle_reconstruction,
+    score_ellipse_reconstruction,
+    trace_mismatch,
+)
 from .simulation import ForwardTraceEngine
 from .uncertainty import candidate_probabilities
 from .workload import CircleWorkload, check_workload
@@ -180,27 +184,17 @@ def _level_summary(
     stage: str,
     xs: np.ndarray,
     zs: np.ndarray,
-    radii: Sequence[float],
+    shape_axes: dict[str, Sequence[float]],
     velocities: Sequence[float],
     margin: float,
     records_by_cell: list[list[dict[str, Any] | None]],
     level_records: list[dict[str, Any]],
     notes: list[str] | None = None,
 ) -> dict[str, Any]:
-    mismatch_map: list[list[float | None]] = []
-    best_parameter_map: list[list[dict[str, Any] | None]] = []
-    for row in records_by_cell:
-        mismatch_row: list[float | None] = []
-        param_row: list[dict[str, Any] | None] = []
-        for record in row:
-            if record is None:
-                mismatch_row.append(None)
-                param_row.append(None)
-            else:
-                mismatch_row.append(float(record["mismatch"]))
-                param_row.append(record)
-        mismatch_map.append(mismatch_row)
-        best_parameter_map.append(param_row)
+    mismatch_map = [
+        [None if record is None else float(record["mismatch"]) for record in row]
+        for row in records_by_cell
+    ]
     try:
         _prob, uncertainty_summary = probability_map_from_mismatch_map(mismatch_map)
     except ValidationError:
@@ -212,16 +206,30 @@ def _level_summary(
         "grid_size_z": int(len(zs)),
         "xs": [float(v) for v in xs],
         "zs": [float(v) for v in zs],
-        "radii": [float(v) for v in radii],
+        **{name: [float(v) for v in axis] for name, axis in shape_axes.items()},
         "anomaly_velocities": [float(v) for v in velocities],
         "margin": float(margin),
         "mismatch_map": mismatch_map,
-        "best_parameter_map": best_parameter_map,
+        "best_parameter_map": records_by_cell,
         "best_candidate": select_best_candidate(level_records) if level_records else None,
         "uncertainty_summary": uncertainty_summary,
         "evaluated_records_this_level": int(len(level_records)),
         "notes": notes or [],
     }
+
+
+def _background(
+    engine: ForwardTraceEngine, world: dict[str, Any], mode: str, observed: np.ndarray,
+) -> np.ndarray | None:
+    if mode == "raw":
+        return None
+    traces = engine.run(background_velocity_model_from_world(world)).receiver_traces
+    if traces.shape != observed.shape:
+        raise ValidationError(
+            f"Background traces shape {traces.shape} does not match observed shape {observed.shape}. "
+            "Check shot_mode and source geometry."
+        )
+    return traces
 
 
 def grid_search_circle(
@@ -260,10 +268,8 @@ def grid_search_circle(
 ) -> dict[str, Any]:
     """Run a grid-search inversion for a circular anomaly.
 
-    ``search_strategy='joint'`` reproduces the v0.3 style: every center is
-    evaluated with every radius/velocity value. ``search_strategy='staged'`` is
-    designed for unknown radius/velocity cases: center first, top-K parameter
-    search second, optional local center refinement third.
+    Joint search evaluates every combination. Staged search screens centers,
+    evaluates radius and speed at the best centers, then optionally refines location.
     """
     check_workload(backend, workload, batch_size, memory_mib, threads)
     run = load_run_npz(run_path)
@@ -329,17 +335,8 @@ def grid_search_circle(
     engine = ForwardTraceEngine(world, shot_mode=used_shot_mode, save_wavefield=False, quiet=quiet, backend=backend)
 
     margin = max(max(radii) * 1.10, 0.10 * min(float(world["grid"]["extent_x"]), float(world["grid"]["extent_z"])))
-    background_traces: np.ndarray | None = None
-    background_forward_runs = 0
-    if mismatch_mode == "differential":
-        background_model = background_velocity_model_from_world(world)
-        background_traces = engine.run(background_model).receiver_traces
-        background_forward_runs = 1
-        if background_traces.shape != observed.shape:
-            raise ValidationError(
-                f"Background traces shape {background_traces.shape} does not match observed shape {observed.shape}. "
-                "Check shot_mode and source geometry."
-            )
+    background_traces = _background(engine, world, mismatch_mode, observed)
+    background_forward_runs = int(background_traces is not None)
     observed_target = observed
     if workload is None and background_traces is not None:
         observed_target = observed - background_traces
@@ -499,7 +496,7 @@ def grid_search_circle(
                 stage=stage,
                 xs=xs,
                 zs=zs,
-                radii=level_radii,
+                shape_axes={"radii": level_radii},
                 velocities=level_velocities,
                 margin=used_margin,
                 records_by_cell=records_by_cell,
@@ -636,7 +633,7 @@ def grid_search_circle(
                         stage="topk-parameter",
                         xs=np.asarray([float(center["center_x"])], dtype=np.float32),
                         zs=np.asarray([float(center["center_z"])], dtype=np.float32),
-                        radii=radii,
+                        shape_axes={"radii": radii},
                         velocities=velocities,
                         margin=margin,
                         records_by_cell=records_by_cell,
@@ -688,7 +685,7 @@ def grid_search_circle(
 
     true_velocity = float(world["medium"].get("anomaly_velocity", background_velocity))
     if answer_hidden:
-        score = {"supported": False, "answer_hidden": True, "message": "Blind public metadata hides the answer; score with the secret world or score-challenge."}
+        score = hidden_answer_score()
         nearest = {}
         true_center_payload = None
     else:
@@ -809,60 +806,6 @@ def _ellipse_candidate_key(
     )
 
 
-def _ellipse_level_summary(
-    *,
-    level: int,
-    stage: str,
-    xs: np.ndarray,
-    zs: np.ndarray,
-    radius_x_values: Sequence[float],
-    radius_z_values: Sequence[float],
-    angle_values: Sequence[float],
-    velocities: Sequence[float],
-    margin: float,
-    records_by_cell: list[list[dict[str, Any] | None]],
-    level_records: list[dict[str, Any]],
-    notes: list[str] | None = None,
-) -> dict[str, Any]:
-    mismatch_map: list[list[float | None]] = []
-    best_parameter_map: list[list[dict[str, Any] | None]] = []
-    for row in records_by_cell:
-        mismatch_row: list[float | None] = []
-        param_row: list[dict[str, Any] | None] = []
-        for record in row:
-            if record is None:
-                mismatch_row.append(None)
-                param_row.append(None)
-            else:
-                mismatch_row.append(float(record["mismatch"]))
-                param_row.append(record)
-        mismatch_map.append(mismatch_row)
-        best_parameter_map.append(param_row)
-    try:
-        _prob, uncertainty_summary = probability_map_from_mismatch_map(mismatch_map)
-    except ValidationError:
-        uncertainty_summary = {}
-    return {
-        "level": int(level),
-        "stage": stage,
-        "grid_size_x": int(len(xs)),
-        "grid_size_z": int(len(zs)),
-        "xs": [float(v) for v in xs],
-        "zs": [float(v) for v in zs],
-        "radius_x_values": [float(v) for v in radius_x_values],
-        "radius_z_values": [float(v) for v in radius_z_values],
-        "angle_values": [float(v) for v in angle_values],
-        "anomaly_velocities": [float(v) for v in velocities],
-        "margin": float(margin),
-        "mismatch_map": mismatch_map,
-        "best_parameter_map": best_parameter_map,
-        "best_candidate": select_best_candidate(level_records) if level_records else None,
-        "uncertainty_summary": uncertainty_summary,
-        "evaluated_records_this_level": int(len(level_records)),
-        "notes": notes or [],
-    }
-
-
 def _nearest_true_ellipse_summary(candidates: list[dict[str, Any]], true_params: dict[str, float], true_velocity: float) -> dict[str, Any]:
     if not candidates:
         return {}
@@ -921,10 +864,8 @@ def grid_search_ellipse(
 ) -> dict[str, Any]:
     """Grid-search inversion for an elliptical anomaly.
 
-    v0.5 intentionally keeps ellipse inversion conservative: by default it
-    searches the ellipse center while holding semi-axes, angle, and velocity from
-    metadata. Optional small axes/angle/velocity searches are provided for
-    experiments, but the first non-circle baseline is center recovery.
+    By default only the center varies. The semi-axes, angle and velocity
+    come from metadata unless their respective searches are enabled.
     """
     run = load_run_npz(run_path)
     world = world_from_run(run)
@@ -981,14 +922,9 @@ def grid_search_ellipse(
     engine = ForwardTraceEngine(world, shot_mode=used_shot_mode, save_wavefield=False, quiet=quiet, backend=backend)
     margin = max(max(rx_values + rz_values) * 1.15, 0.10 * min(float(world["grid"]["extent_x"]), float(world["grid"]["extent_z"])))
 
-    background_traces: np.ndarray | None = None
-    background_forward_runs = 0
-    if mismatch_mode == "differential":
-        background_model = background_velocity_model_from_world(world)
-        background_traces = engine.run(background_model).receiver_traces
-        background_forward_runs = 1
-        if background_traces.shape != observed.shape:
-            raise ValidationError(f"Background traces shape {background_traces.shape} does not match observed shape {observed.shape}.")
+    background_traces = _background(engine, world, mismatch_mode, observed)
+    background_forward_runs = int(background_traces is not None)
+    if background_traces is not None:
         observed_target = observed - background_traces
     else:
         observed_target = observed
@@ -1130,14 +1066,12 @@ def grid_search_ellipse(
             if stop:
                 break
         search_levels.append(
-            _ellipse_level_summary(
+            _level_summary(
                 level=level,
                 stage="ellipse" if level == 0 else "ellipse-refine",
                 xs=xs,
                 zs=zs,
-                radius_x_values=rx_values,
-                radius_z_values=rz_values,
-                angle_values=angles,
+                shape_axes={"radius_x_values": rx_values, "radius_z_values": rz_values, "angle_values": angles},
                 velocities=velocities,
                 margin=used_margin,
                 records_by_cell=records_by_cell,
@@ -1158,7 +1092,7 @@ def grid_search_ellipse(
     best = select_best_candidate(candidate_records)
     true_velocity = float(world["medium"].get("anomaly_velocity", background_velocity))
     if answer_hidden:
-        score = {"supported": False, "answer_hidden": True, "message": "Blind public metadata hides the answer; score with the secret world or score-challenge."}
+        score = hidden_answer_score()
         nearest = {}
         true_center_payload = None
     else:
@@ -1239,4 +1173,3 @@ def grid_search_ellipse(
     if out_path is not None:
         save_json(reconstruction, out_path)
     return reconstruction
-

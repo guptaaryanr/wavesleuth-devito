@@ -7,28 +7,36 @@ import json
 import sys
 from typing import Any
 
-from .backends import DEFAULT_BACKEND, FORWARD_BACKENDS
-from .challenge import SUPPORTED_CHALLENGES, collect_leaderboard, run_challenge, score_challenge_directory
 from .active import collect_active_leaderboard, run_active_demo
-from .release import (
-    DEFAULT_RELEASE_CHALLENGES,
-    doctor_report,
-    generate_release_html_report,
-    run_release_challenge_suite,
-    validate_artifact_paths,
+from .backends import DEFAULT_BACKEND, FORWARD_BACKENDS
+from .backends.native import CIRCLE_STRATEGIES
+from .cellmask import (
+    greedy_cell_search_mask_blocks,
+    visualize_mask_blocks_reconstruction,
+)
+from .challenge import (
+    DEFAULT_CHALLENGES,
+    SUPPORTED_CHALLENGES,
+    collect_leaderboard,
+    run_challenge,
+    run_challenge_suite,
+    score_challenge_directory,
 )
 from .exceptions import DevitoUnavailableError, WaveSleuthError
-from .examples import run_demo
-from .experiments import compare_acquisitions
+from .experiments import compare_acquisitions, run_demo
 from .inversion import grid_search_circle, grid_search_ellipse
-from .backends.native import CIRCLE_STRATEGIES
-from .cellmask import greedy_cell_search_mask_blocks, visualize_mask_blocks_reconstruction
 from .io import load_json, load_world, save_world
 from .metadata import PROJECT_NAME, __version__
-from .report import generate_html_report
+from .report import generate_html_report, generate_suite_report
 from .scoring import score_reconstruction
 from .simulation import apply_trace_noise, simulate_world, sponge_damping_model
-from .visualization import visualize_reconstruction, visualize_run, visualize_uncertainty, visualize_world
+from .validation import doctor_report, validate_artifact_paths
+from .visualization import (
+    visualize_reconstruction,
+    visualize_run,
+    visualize_uncertainty,
+    visualize_world,
+)
 from .world import (
     SUPPORTED_ACQUISITION_PRESETS,
     SUPPORTED_BOUNDARIES,
@@ -64,7 +72,7 @@ def _parse_float_csv(text: str | None) -> list[float] | None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wavesleuth-devito",
-        description="Scientific Battleship with acoustic waves.",
+        description="Simulate 2D acoustic waves and reconstruct hidden velocity anomalies.",
     )
     parser.add_argument("--version", action="version", version=f"{PROJECT_NAME} {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -227,7 +235,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--quiet", action="store_true")
     p_demo.set_defaults(func=cmd_demo)
 
-
     p_active = subparsers.add_parser("active-demo", help="Run a multi-round active-sensing demo.")
     p_active.add_argument("--out-dir", required=True, help="Output directory for active-sensing files.")
     p_active.add_argument("--kind", choices=["circle", "ellipse"], default="circle")
@@ -240,7 +247,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_active.add_argument("--quiet", action="store_true")
     p_active.set_defaults(func=cmd_active_demo)
 
-
     p_active_leaderboard = subparsers.add_parser("active-leaderboard", help="Compare active-demo output directories.")
     p_active_leaderboard.add_argument("paths", nargs="+", help="Active demo directories or active_summary.json files.")
     p_active_leaderboard.set_defaults(func=cmd_active_leaderboard)
@@ -248,7 +254,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_self = subparsers.add_parser("self-test", help="Run lightweight sanity checks.")
     p_self.add_argument("--try-devito", action="store_true", help="Run a tiny Devito simulation when Devito is installed.")
     p_self.set_defaults(func=cmd_self_test)
-
 
     p_doctor = subparsers.add_parser("doctor", help="Print environment and package sanity checks.")
     p_doctor.add_argument("--try-devito", action="store_true", help="Import Devito and report its version if available.")
@@ -259,22 +264,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate.add_argument("--strict", action="store_true", help="Treat missing optional integrity inputs as errors when applicable.")
     p_validate.set_defaults(func=cmd_validate)
 
-    p_suite = subparsers.add_parser("challenge-suite", help="Run the standard v0.9 challenge suite.")
+    p_suite = subparsers.add_parser("challenge-suite", help="Run the standard challenge suite.")
     p_suite.add_argument("--out-dir", required=True, help="Output directory for the suite.")
     p_suite.add_argument(
         "--challenges",
-        default=",".join(DEFAULT_RELEASE_CHALLENGES),
-        help="Comma-separated challenge names. Defaults to the v0.9 release suite.",
+        default=",".join(DEFAULT_CHALLENGES),
+        help="Comma-separated challenge names. Defaults to %(default)s.",
     )
     p_suite.add_argument("--blind-ellipse", action="store_true", help="Run ellipse-easy as a blind challenge inside the suite.")
     p_suite.add_argument("--quiet", action="store_true")
     p_suite.set_defaults(func=cmd_challenge_suite)
 
-    p_release_report = subparsers.add_parser("release-report", help="Generate a compact HTML report for challenge/active outputs.")
-    p_release_report.add_argument("--out", required=True, help="Output HTML report path.")
-    p_release_report.add_argument("--challenge-paths", nargs="*", default=[], help="Challenge output dirs or summaries.")
-    p_release_report.add_argument("--active-paths", nargs="*", default=[], help="Active-demo output dirs or summaries.")
-    p_release_report.set_defaults(func=cmd_release_report)
+    p_suite_report = subparsers.add_parser("suite-report", help="Generate a compact HTML report for challenge/active outputs.")
+    p_suite_report.add_argument("--out", required=True, help="Output HTML report path.")
+    p_suite_report.add_argument("--challenge-paths", nargs="*", default=[], help="Challenge output dirs or summaries.")
+    p_suite_report.add_argument("--active-paths", nargs="*", default=[], help="Active-demo output dirs or summaries.")
+    p_suite_report.set_defaults(func=cmd_suite_report)
 
     for command in (p_simulate, p_invert, p_compare, p_challenge, p_demo, p_active, p_suite):
         command.add_argument(
@@ -537,7 +542,6 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
-
 def cmd_active_demo(args: argparse.Namespace) -> int:
     summary = run_active_demo(
         args.out_dir,
@@ -558,6 +562,7 @@ def cmd_active_demo(args: argparse.Namespace) -> int:
 def cmd_active_leaderboard(args: argparse.Namespace) -> int:
     _json_print(collect_active_leaderboard(args.paths))
     return 0
+
 
 def cmd_self_test(args: argparse.Namespace) -> int:
     circle = make_default_world("circle")
@@ -611,7 +616,6 @@ def cmd_self_test(args: argparse.Namespace) -> int:
     return 0
 
 
-
 def cmd_doctor(args: argparse.Namespace) -> int:
     _json_print(doctor_report(try_devito=args.try_devito))
     return 0
@@ -624,8 +628,8 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 def cmd_challenge_suite(args: argparse.Namespace) -> int:
-    challenges = [item.strip() for item in args.challenges.split(",") if item.strip()]
-    summary = run_release_challenge_suite(
+    challenges = _parse_csv(args.challenges)
+    summary = run_challenge_suite(
         args.out_dir,
         challenges=challenges,
         quiet=args.quiet,
@@ -641,17 +645,19 @@ def cmd_challenge_suite(args: argparse.Namespace) -> int:
         "leaderboard": summary.get("leaderboard"),
         "validation_ok": summary.get("validation", {}).get("ok"),
     })
-    return 0
+    return 0 if summary["validation"]["ok"] else 2
 
 
-def cmd_release_report(args: argparse.Namespace) -> int:
-    out = generate_release_html_report(
+def cmd_suite_report(args: argparse.Namespace) -> int:
+    out = generate_suite_report(
         args.out,
-        challenge_paths=args.challenge_paths,
-        active_paths=args.active_paths,
+        challenge_rows=collect_leaderboard(args.challenge_paths),
+        active_rows=collect_active_leaderboard(args.active_paths)["active_leaderboard"],
+        validation=validate_artifact_paths([*args.challenge_paths, *args.active_paths]),
     )
     print(f"wrote {out}")
     return 0
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()

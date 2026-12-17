@@ -1,4 +1,4 @@
-"""Independent Devito implementation of the v1 acoustic operator."""
+"""Independent Devito implementation of the acoustic operator."""
 
 from __future__ import annotations
 
@@ -8,28 +8,6 @@ import numpy as np
 
 from ..exceptions import DevitoUnavailableError, ValidationError
 from .contract import ForwardConfig, ForwardOutput
-
-
-def _import_devito() -> dict[str, Any]:
-    """Import Devito lazily so non-simulation commands work without it."""
-    try:
-        from devito import Eq, Function, Grid, Operator, SparseTimeFunction, TimeFunction, configuration, solve
-    except Exception as exc:
-        raise DevitoUnavailableError(
-            "The Devito backend could not be imported. Install it with "
-            "python -m pip install -e '.[devito]' or select --backend native "
-            "if you built the C++ extension."
-        ) from exc
-    return {
-        "Eq": Eq,
-        "Function": Function,
-        "Grid": Grid,
-        "Operator": Operator,
-        "SparseTimeFunction": SparseTimeFunction,
-        "TimeFunction": TimeFunction,
-        "configuration": configuration,
-        "solve": solve,
-    }
 
 
 def ricker_wavelet(frequency: float, time: np.ndarray, *, t0: float | None = None) -> np.ndarray:
@@ -65,7 +43,6 @@ class DevitoBackend:
 
     def __init__(self, config: ForwardConfig, *, quiet: bool = False) -> None:
         self.config = config
-        self.quiet = quiet
         self.nt, self.dt = config.nt, config.dt
         self.save_wavefield = config.save_wavefield
         self.space_order = config.space_order
@@ -75,24 +52,27 @@ class DevitoBackend:
         self.src_coords = np.asarray(sources, dtype=np.float32)
         self.rec_coords = np.asarray(config.receivers, dtype=np.float32)
         self.velocity_shape, self.extent = config.shape, config.extent
-        self.devito = _import_devito()
+        try:
+            import devito
+        except ImportError as exc:
+            raise DevitoUnavailableError(
+                "Install Devito with python -m pip install -e '.[devito]' or select a built native backend."
+            ) from exc
+        self.devito = devito
+        if quiet:
+            devito.configuration["log-level"] = "ERROR"
         self._build_operator()
 
     def _build_operator(self) -> None:
-        d = self.devito
-        if self.quiet:
-            try:
-                d["configuration"]["log-level"] = "ERROR"
-            except Exception:
-                pass
-
-        Grid = d["Grid"]
-        Function = d["Function"]
-        TimeFunction = d["TimeFunction"]
-        SparseTimeFunction = d["SparseTimeFunction"]
-        Eq = d["Eq"]
-        Operator = d["Operator"]
-        solve = d["solve"]
+        from devito import (
+            Eq,
+            Function,
+            Grid,
+            Operator,
+            SparseTimeFunction,
+            TimeFunction,
+            solve,
+        )
 
         self.grid = Grid(shape=self.velocity_shape, extent=self.extent, dtype=np.float32)
         self.m = Function(name="m", grid=self.grid, space_order=self.space_order)
@@ -123,7 +103,7 @@ class DevitoBackend:
         self.operator = Operator([stencil] + src_term + rec_term, name="wavesleuth_acoustic_forward")
 
     def propagate(self, velocity: np.ndarray) -> ForwardOutput:
-        """Run all shots using the independent v1 coefficient calculation."""
+        """Run all shots using the independent coefficient calculation."""
         self.m.data[:, :] = 1.0 / (velocity * velocity)
         traces = np.empty(self.config.trace_shape, dtype=np.float32)
         try:

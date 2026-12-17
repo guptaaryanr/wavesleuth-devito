@@ -1,5 +1,5 @@
 // Independent grid refinement, phase and energy checks for the selected stepper.
-// Test design and acceptance limits are in docs/phase1/modes.md.
+// Test design and acceptance limits are in docs/verification.md.
 #include <wavesleuth/acoustic.hpp>
 
 #include <algorithm>

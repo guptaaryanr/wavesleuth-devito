@@ -346,7 +346,7 @@ bool ForwardSolver<Real>::record(std::size_t shot, std::size_t n, std::span<Real
     const auto end_source = gathers() == 1 ? sources_.size() : shot + 1;
     const auto stride = std::max<std::size_t>(1, nt / 12);
     const bool save = config_.save_wavefield && shot + 1 == gathers();
-    // v1 grid load: inject into the new plane after the damped step.
+    // Grid load: inject into the new plane after the damped step.
     const Real signal = stepper_.dt2_ * wavelet_[n];
     for (std::size_t s = shot; s < end_source; ++s) {
         const auto& source = sources_[s];

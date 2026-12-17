@@ -90,7 +90,7 @@ void stability(Execution execution, int order, bool quick) {
           "Device state survived a reset after overflow");
 }
 
-// Definitions and predeclared thresholds in docs/phase3/verification.md.
+// Definitions and predeclared thresholds in docs/verification.md.
 struct Errors {
     double relative{}, peak{}, absolute{};
     std::size_t changed{};
@@ -239,7 +239,7 @@ void check_grid_stride(int order, Comparisons& errors) {
 
 template<class T>
 void overflow(Execution execution) {
-    // The two Phase 2 controls overflow on injection and on the following update.
+    // The two controls overflow on injection and on the following update.
     const double dt = std::sqrt(static_cast<double>(std::numeric_limits<T>::max())) / 16;
     const Scheme scheme{{{9, 9}, 48 * dt, 48 * dt}, dt, 2};
     for (std::size_t count : {128, 80}) {

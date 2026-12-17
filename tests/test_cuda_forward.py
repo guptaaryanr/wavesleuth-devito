@@ -1,8 +1,8 @@
 """CUDA selection, lifetime, stream isolation and model validation."""
 
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
-import sys
 
 import numpy as np
 import pytest
@@ -48,19 +48,18 @@ def world():
 
 @pytest.mark.native
 @pytest.mark.parametrize("mode", MODES)
-def test_device_discovery_and_archive(world, mode, tmp_path):
-    module = pytest.importorskip("wavesleuth_native")
+def test_device_discovery_and_archive(native, world, mode, tmp_path):
     info = backend_capabilities()[mode]
-    assert info["forward_compiled"] == (mode in module.forward_backends)
-    assert info["available"] == module.cuda_status()["available"]
+    assert info["forward_compiled"] == (mode in native.forward_backends)
+    assert info["available"] == native.cuda_status()["available"]
     assert info["description"]
     cfg = asdict(ForwardConfig.from_world(world))
     if not info["available"]:
         with pytest.raises((ValueError, RuntimeError), match="CUDA"):
-            module.Forward32(**cfg, execution=mode)
+            native.Forward32(**cfg, execution=mode)
         return
 
-    ref = module.Forward32(**cfg).propagate(velocity_model_from_world(world))[0]
+    ref = native.Forward32(**cfg).propagate(velocity_model_from_world(world))[0]
     path = save_world(world, tmp_path / "world.json")
     out = tmp_path / "gpu.npz"
     assert main(["simulate", str(path), "--backend", mode, "--out", str(out)]) == 0
@@ -71,11 +70,10 @@ def test_device_discovery_and_archive(world, mode, tmp_path):
 
 @pytest.mark.native
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_cuda_streams_and_owned_outputs(world, dtype):
-    module = pytest.importorskip("wavesleuth_native")
-    if not module.cuda_status()["available"]:
+def test_cuda_streams_and_owned_outputs(native, world, dtype):
+    if not native.cuda_status()["available"]:
         pytest.skip("No accessible device")
-    cls = module.Forward32 if dtype == np.float32 else module.Forward64
+    cls = native.Forward32 if dtype == np.float32 else native.Forward64
     config = asdict(ForwardConfig.from_world(world, save_wavefield=True))
     solvers = [cls(**config, execution=mode) for mode in MODES]
     velocity = velocity_model_from_world(world).astype(dtype)
@@ -107,12 +105,11 @@ def test_cuda_streams_and_owned_outputs(world, dtype):
 
 @pytest.mark.native
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_cuda_material_limits(dtype):
-    module = pytest.importorskip("wavesleuth_native")
-    if not module.cuda_status()["available"]:
+def test_cuda_material_limits(native, dtype):
+    if not native.cuda_status()["available"]:
         pytest.skip("No accessible device")
     # Reciprocal spacings 3 and 4 give an exact physical CFL of 1 at v=1.
-    cls = module.Forward32 if dtype == np.float32 else module.Forward64
+    cls = native.Forward32 if dtype == np.float32 else native.Forward64
     cfg = dict(shape=(7, 5), extent=(2., 1.), dt=.2, space_order=2, nt=4, frequency=7.5,
                sources=[(1., .5)], receivers=[(1., .5)])
     gpu, reference = cls(**cfg, execution="cuda"), cls(**cfg)

@@ -1,21 +1,11 @@
-"""Uncertainty utilities derived from grid-search mismatch candidates.
-
-v0.5.1 keeps candidate-level probabilities, but computes center-level
-probabilities from the best mismatch at each unique center. This prevents
-refined searches from accidentally giving duplicate weight to a center that
-appears in multiple stages.
-"""
+"""Mismatch weights for individual candidates and unique centers."""
 
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import Any
 
 import numpy as np
-
-from .io import load_json, save_json
-
 
 _CENTER_ROUND_DIGITS = 8
 
@@ -100,11 +90,7 @@ def _center_key(candidate: dict[str, Any]) -> tuple[float, float]:
 def _center_probabilities_from_min_mismatch(candidates: list[dict[str, Any]], temperature: float) -> tuple[list[dict[str, Any]], np.ndarray]:
     """Return unique-center probabilities using the best mismatch per center.
 
-    Earlier v0.5 uncertainty summaries summed probabilities over all candidate
-    entries sharing a center. Refined searches can evaluate the same center more
-    than once, so summing made duplicate centers look artificially likely. The
-    v0.5.1 center probability is based on one representative value per center:
-    the best finite mismatch observed at that center.
+    Repeated refinement visits must not increase a center's apparent weight.
     """
     best_by_center: dict[tuple[float, float], dict[str, Any]] = {}
     for candidate in candidates:
@@ -192,14 +178,9 @@ def candidate_probabilities(reconstruction: dict[str, Any], *, temperature: floa
     }
 
 
-def save_uncertainty(
-    reconstruction_or_path: dict[str, Any] | str | Path,
-    out_path: str | Path,
-    *,
-    temperature: float | None = None,
-) -> dict[str, Any]:
-    """Compute and save uncertainty JSON."""
-    reconstruction = load_json(reconstruction_or_path) if isinstance(reconstruction_or_path, (str, Path)) else reconstruction_or_path
-    result = candidate_probabilities(reconstruction, temperature=temperature)
-    save_json(result, out_path)
-    return result
+def uncertainty_summary(reconstruction: dict[str, Any], *, temperature: float | None = None) -> dict[str, Any]:
+    """Reuse current centre weights and recompute older, duplicate-weighted summaries."""
+    saved = reconstruction.get("uncertainty") or {}
+    if temperature is None and saved.get("center_probability_mode") == "unique-center-min-mismatch":
+        return saved
+    return {**saved, **candidate_probabilities(reconstruction, temperature=temperature)}

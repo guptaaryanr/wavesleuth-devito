@@ -14,7 +14,7 @@ namespace {
 
 using namespace wavesleuth;
 
-// Analytic normal-incidence solution and tolerance budget in docs/phase1/pulses.md.
+// Analytic normal-incidence solution and tolerance budget in docs/verification.md.
 constexpr Shape2D shape{177, 81};
 constexpr std::size_t nt = 676;
 constexpr double hx = 1.0 / 128, hz = 1.0 / 8, dt = 1.0 / 512;

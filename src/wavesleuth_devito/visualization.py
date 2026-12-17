@@ -10,7 +10,12 @@ import numpy as np
 from .blind import is_blind_public_world
 from .geometry import receiver_coordinates, source_coordinates
 from .io import ensure_parent, load_json, load_run_npz, world_from_run
-from .world import anomaly_kind, background_velocity_model_from_world, velocity_model_from_world
+from .uncertainty import uncertainty_summary
+from .world import (
+    anomaly_kind,
+    background_velocity_model_from_world,
+    velocity_model_from_world,
+)
 
 
 def _plt():
@@ -140,6 +145,7 @@ def _overlay_anomaly(ax: Any, world: dict[str, Any], *, label: str = "true anoma
             ax.axhline(float(layer["z_min"]), linewidth=1.0)
             ax.axhline(float(layer["z_max"]), linewidth=1.0)
 
+
 def visualize_world(world_or_path: dict[str, Any] | str | Path, out_path: str | Path) -> Path:
     """Plot a velocity model and overlay acquisition geometry."""
     world = load_json(world_or_path) if isinstance(world_or_path, (str, Path)) else world_or_path
@@ -233,7 +239,7 @@ def visualize_reconstruction(reconstruction_or_path: dict[str, Any] | str | Path
     if best:
         pred_kind = str(best.get("kind") or reconstruction.get("target_kind") or anomaly_kind(world))
         if pred_kind == "ellipse" and "radius_x" in best and "radius_z" in best:
-            label = f"reconstructed ellipse"
+            label = "reconstructed ellipse"
             _add_ellipse_patch(
                 ax0,
                 center_x=float(best["center_x"]),
@@ -283,70 +289,17 @@ def visualize_reconstruction(reconstruction_or_path: dict[str, Any] | str | Path
     return out
 
 
-def _candidate_center_probabilities(reconstruction: dict[str, Any], temperature: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return a center-probability grid using v0.5.1 unique-center deduplication."""
-    candidates = list(reconstruction.get("candidates", []))
-    if not candidates:
-        return np.asarray([]), np.asarray([]), np.asarray([[]])
-    try:
-        from .uncertainty import candidate_probabilities
-
-        summary = candidate_probabilities(reconstruction, temperature=temperature)
-        centers = list(summary.get("center_probabilities", []))
-    except Exception:
-        centers = []
-        best_by_center: dict[tuple[float, float], float] = {}
-        mismatches: list[float] = []
-        for c in candidates:
-            try:
-                key = (round(float(c["center_x"]), 8), round(float(c["center_z"]), 8))
-                mismatch = float(c["mismatch"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if not np.isfinite(mismatch):
-                continue
-            mismatches.append(mismatch)
-            best_by_center[key] = min(best_by_center.get(key, float("inf")), mismatch)
-        if best_by_center:
-            arr = np.asarray(list(best_by_center.values()), dtype=float)
-            temp = float(temperature or max(float(np.nanpercentile(arr, 75.0) - float(np.nanmin(arr))), 1.0e-9))
-            weights = np.exp(-(arr - float(np.nanmin(arr))) / temp)
-            weights = weights / max(float(weights.sum()), 1.0e-12)
-            centers = [
-                {"center_x": key[0], "center_z": key[1], "probability": float(prob), "mismatch": float(mismatch)}
-                for (key, mismatch), prob in zip(best_by_center.items(), weights)
-            ]
-    if not centers:
-        return np.asarray([]), np.asarray([]), np.asarray([[]])
-    xs = np.asarray(sorted({round(float(c["center_x"]), 8) for c in centers}), dtype=float)
-    zs = np.asarray(sorted({round(float(c["center_z"]), 8) for c in centers}), dtype=float)
-    grid = np.zeros((len(zs), len(xs)), dtype=float)
-    x_index = {round(float(x), 8): i for i, x in enumerate(xs)}
-    z_index = {round(float(z), 8): i for i, z in enumerate(zs)}
+def _candidate_center_probabilities(centers: list[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Project the same unique-center weights used for the summary onto the plot."""
+    xs = np.asarray(sorted({c["center_x"] for c in centers}))
+    zs = np.asarray(sorted({c["center_z"] for c in centers}))
+    grid = np.zeros((len(zs), len(xs)))
+    x_index = {x: i for i, x in enumerate(xs)}
+    z_index = {z: i for i, z in enumerate(zs)}
     for c in centers:
-        try:
-            ix = x_index[round(float(c["center_x"]), 8)]
-            iz = z_index[round(float(c["center_z"]), 8)]
-            grid[iz, ix] = float(c.get("probability", 0.0))
-        except (KeyError, TypeError, ValueError):
-            continue
+        grid[z_index[c["center_z"]], x_index[c["center_x"]]] = c["probability"]
     return xs, zs, grid
 
-def _uncertainty_summary_for_title(reconstruction: dict[str, Any], temperature: float | None) -> dict[str, Any]:
-    summary = reconstruction.get("uncertainty") or {}
-    if (
-        temperature is None
-        and isinstance(summary, dict)
-        and summary.get("effective_candidates") is not None
-        and summary.get("center_probability_mode") == "unique-center-min-mismatch"
-    ):
-        return summary
-    try:
-        from .uncertainty import candidate_probabilities
-
-        return candidate_probabilities(reconstruction, temperature=temperature)
-    except Exception:
-        return summary if isinstance(summary, dict) else {}
 
 def visualize_uncertainty(reconstruction_or_path: dict[str, Any] | str | Path, out_path: str | Path, *, temperature: float | None = None) -> Path:
     """Plot a pseudo-probability map from candidate mismatches."""
@@ -357,11 +310,14 @@ def visualize_uncertainty(reconstruction_or_path: dict[str, Any] | str | Path, o
     best = reconstruction.get("best_candidate", {})
     blind_public = bool(reconstruction.get("answer_hidden", False)) or is_blind_public_world(world)
     true = {} if blind_public else (reconstruction.get("true_center", {}) or {})
-    uncertainty = _uncertainty_summary_for_title(reconstruction, temperature)
+    try:
+        uncertainty = uncertainty_summary(reconstruction, temperature=temperature)
+    except (ValueError, TypeError, KeyError):
+        uncertainty = {}
     plt = _plt()
     out = ensure_parent(out_path)
     fig, ax = plt.subplots(figsize=(6.4, 5.4))
-    xs, zs, grid = _candidate_center_probabilities(reconstruction, temperature=temperature)
+    xs, zs, grid = _candidate_center_probabilities(uncertainty.get("center_probabilities", []))
     if xs.size and zs.size:
         extent = _safe_center_extent(xs, zs, world)
         image = ax.imshow(grid, origin="lower", aspect="auto", extent=extent)

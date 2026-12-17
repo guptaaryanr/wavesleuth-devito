@@ -20,11 +20,6 @@ pytestmark = pytest.mark.native
 
 
 @pytest.fixture
-def module():
-    return pytest.importorskip("wavesleuth_native")
-
-
-@pytest.fixture
 def world():
     w = make_default_world(acquisition="crossfire")
     w["grid"].update(nx=31, nz=23)
@@ -33,9 +28,9 @@ def world():
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_owned_results_outlive_all_inputs(module, world, dtype):
+def test_owned_results_outlive_all_inputs(native, world, dtype):
     config = ForwardConfig.from_world(world, save_wavefield=True)
-    cls = module.Forward32 if dtype == np.float32 else module.Forward64
+    cls = native.Forward32 if dtype == np.float32 else native.Forward64
     solver = cls(**asdict(config))
     speed = velocity_model_from_world(world).astype(dtype)
     speed.flags.writeable = False
@@ -64,13 +59,13 @@ def test_owned_results_outlive_all_inputs(module, world, dtype):
     assert np.any(changed)
 
 
-def test_reject_invalid_and_recover(module, world):
+def test_reject_invalid_and_recover(native, world):
     kwargs = asdict(ForwardConfig.from_world(world))
     for key, invalid in (("boundary", "pml"), ("shot_mode", "bad"), ("sources", ()),
                          ("receivers", ((3.0, 4.0),)), ("dt", np.nan), ("space_order", 6)):
         with pytest.raises(ValueError):
-            module.Forward32(**{**kwargs, key: invalid})
-    solver = module.Forward32(**kwargs)
+            native.Forward32(**{**kwargs, key: invalid})
+    solver = native.Forward32(**kwargs)
     v = velocity_model_from_world(world)
     for invalid in (v.astype(np.float64), v.astype(">f4") if sys.byteorder == "little" else v.astype("<f4"),
                     v.tolist()):
@@ -86,8 +81,8 @@ def test_reject_invalid_and_recover(module, world):
         ForwardTraceEngine(world, backend="native")
 
 
-def test_concurrent_calls_cannot_mix_workspaces(module, world):
-    solver = module.Forward32(**asdict(ForwardConfig.from_world(world)))
+def test_concurrent_calls_cannot_mix_workspaces(native, world):
+    solver = native.Forward32(**asdict(ForwardConfig.from_world(world)))
     v = velocity_model_from_world(world)
     models = [v * s for s in (0.8, 0.9, 1.0, 1.1)]
     expected = [solver.propagate(vm)[0] for vm in models]
@@ -96,7 +91,7 @@ def test_concurrent_calls_cannot_mix_workspaces(module, world):
             np.testing.assert_array_equal(result[0], desired)
 
 
-def test_native_cli_observation_and_inversion_without_devito(module, world, tmp_path, monkeypatch):
+def test_native_cli_observation_and_inversion_without_devito(native, world, tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "devito", None)
     world_path = save_world(world, tmp_path / "world.json")
     path, out = tmp_path / "obs.npz", tmp_path / "recon.json"
@@ -112,7 +107,7 @@ def test_native_cli_observation_and_inversion_without_devito(module, world, tmp_
 
 
 @pytest.mark.parametrize("extent", [1.0, 1.1])
-def test_upper_edge_and_single_source(module, world, extent):
+def test_upper_edge_and_single_source(native, world, extent):
     world["grid"]["extent_x"] = extent
     world["acquisition"]["sources"] = [{"x": extent, "z": 0.5}]
     world["acquisition"]["receivers"] = [{"x": extent, "z": 0.5}]

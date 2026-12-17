@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wavesleuth-devito"
-version = "1.0.0"
-description = "A compact Devito-backed inverse-wave playground for hidden 2D media."
+dynamic = ["version"]
+description = "Two-dimensional acoustic propagation and inverse problems with Devito, C++20, OpenMP and CUDA."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -34,10 +34,13 @@ Issues = "https://github.com/guptaaryanr/wavesleuth-devito/issues"
 devito = ["devito>=4.8"]
 bindings = ["pybind11>=2.13"]
 test = ["pytest>=7"]
-all = ["devito>=4.8", "pytest>=7"]
+all = ["devito>=4.8", "pybind11>=2.13", "pytest>=7"]
 
 [project.scripts]
 wavesleuth-devito = "wavesleuth_devito.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "wavesleuth_devito.metadata.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

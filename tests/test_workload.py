@@ -1,5 +1,10 @@
 """Exercise native populations inside dependent application searches."""
 
+import csv
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -11,11 +16,6 @@ from wavesleuth_devito.inversion import grid_search_circle
 from wavesleuth_devito.io import load_json
 from wavesleuth_devito.simulation import simulate_world
 from wavesleuth_devito.world import make_default_world
-
-
-@pytest.fixture
-def native():
-    return pytest.importorskip("wavesleuth_native")
 
 
 def observation(tmp_path, mode):
@@ -114,3 +114,30 @@ def test_invalid_challenge_preserves_existing_results(native, tmp_path):
     with pytest.raises(ValidationError, match="circle grid searches"):
         run_challenge("ellipse-easy", out_dir=tmp_path, backend="optimized", workload="serial")
     assert existing.read_bytes() == b"keep"
+
+
+@pytest.mark.native
+def test_circle_easy_budget_and_ranking(native, tmp_path):
+    # Devito can change the caller's handling of subnormals. Reproduce the
+    # strict benchmark in a fresh process, independent of test order.
+    subprocess.run([
+        sys.executable, "-m", "wavesleuth_devito.cli", "challenge", "circle-easy",
+        "--backend", "optimized", "--workload", "serial", "--out-dir", str(tmp_path), "--quiet",
+    ], check=True)
+    result = load_json(tmp_path / "runs" / "circle-easy_recon.json")
+    stats = result["workload"]
+    assert (stats["evaluated"], stats["unique"], stats["cache_hits"], stats["simulations"]) == (50, 49, 1, 147)
+    assert result["candidate_grid"]["forward_runs"] == 50
+    assert result["score"]["iou"] == pytest.approx(0.8)
+    winner = result["best_candidate"]
+    assert (winner["center_x"], winner["center_z"]) == pytest.approx((0.546, 0.500))
+    assert winner["mismatch"] == pytest.approx(0.40706659245, abs=5e-11)
+
+    evidence = Path(__file__).resolve().parents[1] / "benchmarks/results/inversion/challenge-ranks.csv"
+    with evidence.open() as stream:
+        expected = list(csv.DictReader(stream))
+    values = [candidate["mismatch"] for candidate in result["candidates"]]
+    ranks = np.argsort(np.argsort(values, kind="stable")) + 1
+    np.testing.assert_array_equal(ranks, [int(row["optimized_rank"]) for row in expected])
+    np.testing.assert_allclose(values, [float(row["optimized_objective"]) for row in expected],
+                               rtol=5e-11, atol=5e-11)

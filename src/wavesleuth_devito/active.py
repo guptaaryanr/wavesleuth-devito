@@ -1,17 +1,4 @@
-"""Active sensing demo utilities for WaveSleuth-Devito.
-
-v0.7 added a tiny multi-round loop:
-
-1. start with one source and a fixed receiver ring
-2. simulate observations with cumulative sources
-3. invert the current observations
-4. use the reconstruction/uncertainty to pick the next source
-5. repeat and report whether the reconstruction improved
-
-v0.7.2 keeps simulate_world backward-compatible while active artifacts
-standardize saved sequential runs to consistent shot/time/receiver trace shapes, each round records uncertainty diagnostics, and
-active runs can be compared with an active leaderboard.
-"""
+"""Sequential source selection and scoring for circle and ellipse reconstructions."""
 
 from __future__ import annotations
 
@@ -23,31 +10,31 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Iterable
 
-import numpy as np
-
 from .backends import DEFAULT_BACKEND, require_forward_backend, summarize_backends
 from .exceptions import UnsupportedWorldError, ValidationError
 from .geometry import grid_extent, receiver_coordinates
 from .inversion import grid_search_circle, grid_search_ellipse
 from .io import ensure_parent, load_json, save_json, save_world
-from .metadata import base_metadata, ARTIFACT_SCHEMA_VERSION, __version__
+from .metadata import ARTIFACT_SCHEMA_VERSION, base_metadata
 from .scoring import score_reconstruction
-from .simulation import simulate_world
-from .uncertainty import candidate_probabilities
-from .visualization import visualize_reconstruction, visualize_run, visualize_uncertainty, visualize_world
-from .world import acquisition_preset, anomaly_kind, make_default_world, make_demo_world, validate_world
+from .simulation import save_simulation_result, simulate_world
+from .uncertainty import uncertainty_summary
+from .visualization import (
+    _plt,
+    visualize_reconstruction,
+    visualize_run,
+    visualize_uncertainty,
+    visualize_world,
+)
+from .world import (
+    acquisition_preset,
+    make_default_world,
+    make_demo_world,
+    validate_world,
+)
 
 SUPPORTED_ACTIVE_KINDS = ("circle", "ellipse")
 SUPPORTED_ACTIVE_STRATEGIES = ("uncertainty", "spread", "opposite-best")
-
-
-def _plt():
-    import matplotlib
-
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt
-
-    return plt
 
 
 def _copy_point(point: dict[str, Any]) -> dict[str, float]:
@@ -160,7 +147,7 @@ def uncertainty_metrics_from_reconstruction(reconstruction: dict[str, Any]) -> d
     record instead of failing the active demo.
     """
     try:
-        probabilities = candidate_probabilities(reconstruction)
+        probabilities = uncertainty_summary(reconstruction)
     except Exception as exc:
         return {
             "supported": False,
@@ -196,7 +183,7 @@ def uncertainty_metrics_from_reconstruction(reconstruction: dict[str, Any]) -> d
 def estimated_center_from_reconstruction(reconstruction: dict[str, Any]) -> dict[str, Any]:
     """Estimate target center from uncertainty, falling back to the best candidate."""
     try:
-        probabilities = candidate_probabilities(reconstruction)
+        probabilities = uncertainty_summary(reconstruction)
         centers = probabilities.get("center_probabilities", [])
         if centers:
             total = float(sum(float(c.get("probability", 0.0)) for c in centers))
@@ -295,44 +282,6 @@ def _round_world(secret_world: dict[str, Any], sources: list[dict[str, Any]], *,
     return world
 
 
-def _invert_round(
-    world: dict[str, Any],
-    run_path: Path,
-    recon_path: Path,
-    *,
-    candidate_grid_size: int,
-    refine_levels: int,
-    quiet: bool,
-    backend: str = DEFAULT_BACKEND,
-) -> dict[str, Any]:
-    kind = anomaly_kind(world)
-    if kind == "circle":
-        return grid_search_circle(
-            run_path,
-            out_path=recon_path,
-            backend=backend,
-            candidate_grid_size=candidate_grid_size,
-            refine_levels=refine_levels,
-            mismatch_mode="differential",
-            metric="l2",
-            shot_mode="sequential",
-            quiet=quiet,
-        )
-    if kind == "ellipse":
-        return grid_search_ellipse(
-            run_path,
-            out_path=recon_path,
-            backend=backend,
-            candidate_grid_size=candidate_grid_size,
-            refine_levels=refine_levels,
-            mismatch_mode="differential",
-            metric="l2",
-            shot_mode="sequential",
-            quiet=quiet,
-        )
-    raise UnsupportedWorldError("Active demo currently supports circle and ellipse worlds.")
-
-
 def _score_value(score: dict[str, Any]) -> float | None:
     try:
         return float(score.get("reconstruction_score", score.get("iou")))
@@ -349,77 +298,6 @@ def _compact_best(reconstruction: dict[str, Any]) -> dict[str, Any]:
             value = best[key]
             out[key] = round(float(value), 6) if isinstance(value, (int, float)) else value
     return out
-
-
-
-def _standardize_active_run_trace_shape(run_path: str | Path) -> bool:
-    """Promote active single-shot trace files from 2D to 3D on disk.
-
-    `simulate_world()` intentionally keeps its historical single-shot API:
-    `(time, receiver)`. Active sensing needs a stable per-round file format so
-    round 1 and later rounds are shaped consistently as `(shot, time, receiver)`.
-    This helper performs that active-only normalization after the run is saved.
-
-    Returns True when the file was rewritten, False when it already had a 3D
-    active trace layout.
-    """
-    try:
-        with np.load(run_path, allow_pickle=False) as data:
-            arrays = {key: data[key].copy() for key in data.files}
-    except Exception as exc:
-        raise ValidationError(f"Could not load active run file {run_path}: {exc}") from exc
-
-    if "receiver_traces" not in arrays:
-        raise ValidationError(f"Active run file {run_path} is missing receiver_traces.")
-
-    traces = np.asarray(arrays["receiver_traces"])
-    if traces.ndim == 3:
-        return False
-    if traces.ndim != 2:
-        raise ValidationError(
-            f"Active run file {run_path} has unsupported receiver_traces shape {traces.shape}; "
-            "expected 2D or 3D."
-        )
-
-    arrays["receiver_traces"] = traces[np.newaxis, :, :]
-    np.savez_compressed(run_path, **arrays)
-    return True
-
-def _run_trace_metadata(run_path: str | Path) -> dict[str, Any]:
-    """Return small metadata about a run file's receiver trace array."""
-    try:
-        with np.load(run_path, allow_pickle=False) as data:
-            traces = np.asarray(data["receiver_traces"])
-    except Exception as exc:
-        return {"available": False, "message": str(exc)}
-    meta: dict[str, Any] = {
-        "available": True,
-        "shape": [int(v) for v in traces.shape],
-        "ndim": int(traces.ndim),
-    }
-    if traces.ndim == 3:
-        meta.update(
-            {
-                "layout": "shot_time_receiver",
-                "n_shots": int(traces.shape[0]),
-                "nt": int(traces.shape[1]),
-                "n_receivers": int(traces.shape[2]),
-                "active_trace_shape_standard": True,
-            }
-        )
-    elif traces.ndim == 2:
-        meta.update(
-            {
-                "layout": "time_receiver",
-                "n_shots": 1,
-                "nt": int(traces.shape[0]),
-                "n_receivers": int(traces.shape[1]),
-                "active_trace_shape_standard": False,
-            }
-        )
-    else:
-        meta.update({"layout": "unknown", "active_trace_shape_standard": False})
-    return meta
 
 
 def _write_progress_plot(summary: dict[str, Any], out_path: str | Path) -> Path:
@@ -478,6 +356,8 @@ def _write_source_layout_plot(secret_world: dict[str, Any], source_history: list
 def _write_active_report(summary: dict[str, Any], out_path: str | Path) -> Path:
     out = ensure_parent(out_path)
     root = out.parent
+    metadata = ("project", "version", "schema_version", "artifact_schema_version", "created_utc")
+    tags = "\n".join(f'<meta name="{key}" content="{html.escape(str(summary[key]))}">' for key in metadata)
 
     def rel(path: str | None) -> str:
         if not path:
@@ -532,6 +412,7 @@ def _write_active_report(summary: dict[str, Any], out_path: str | Path) -> Path:
 <html>
 <head>
 <meta charset="utf-8">
+{tags}
 <title>WaveSleuth active sensing report</title>
 <style>
 body {{ font-family: sans-serif; margin: 2rem; line-height: 1.45; }}
@@ -605,6 +486,7 @@ def run_active_demo(
         directory.mkdir(parents=True, exist_ok=True)
 
     secret_world = default_active_world(kind)
+    invert = grid_search_circle if kind == "circle" else grid_search_ellipse
     answer_world_path = worlds_dir / "active_secret_world.json"
     save_world(secret_world, answer_world_path)
     visualize_world(secret_world, figures_dir / "answer_world.png")
@@ -627,31 +509,34 @@ def run_active_demo(
         if not quiet:
             print(f"active round {round_number}/{rounds}: sources={len(source_history)}")
 
-        observation_backend = simulate_world(
+        observation = simulate_world(
             current_world,
-            out_path=str(run_path),
             backend=backend,
             save_wavefield=False,
             quiet=quiet,
             shot_mode="sequential",
             noise_level=float(noise_level) if noise_level > 0.0 else None,
             noise_seed=7000 + round_number,
-        ).backend
-        reconstruction = _invert_round(
-            current_world,
-            run_path,
-            recon_path,
-            backend=backend,
-            candidate_grid_size=int(candidate_grid_size),
-            refine_levels=int(refine_levels),
-            quiet=quiet,
         )
-        _standardize_active_run_trace_shape(run_path)
-        trace_metadata = _run_trace_metadata(run_path)
+        # Active archives always have a shot axis, even for the initial gather.
+        if observation.receiver_traces.ndim == 2:
+            observation.receiver_traces = observation.receiver_traces[None, ...]
+        save_simulation_result(observation, str(run_path))
+        shots, nt, receivers = observation.receiver_traces.shape
+        trace_metadata = {
+            "available": True, "shape": [shots, nt, receivers], "ndim": 3,
+            "layout": "shot_time_receiver", "n_shots": shots, "nt": nt,
+            "n_receivers": receivers, "active_trace_shape_standard": True,
+        }
+        reconstruction = invert(
+            run_path, backend=backend, candidate_grid_size=int(candidate_grid_size),
+            refine_levels=int(refine_levels), quiet=quiet, shot_mode="sequential",
+            mismatch_mode="differential", metric="l2",
+        )
         physical_score = score_reconstruction(secret_world, reconstruction)
-        uncertainty_summary = uncertainty_metrics_from_reconstruction(reconstruction)
+        metrics = uncertainty_metrics_from_reconstruction(reconstruction)
         reconstruction["physical_score"] = physical_score
-        reconstruction["uncertainty_summary"] = uncertainty_summary
+        reconstruction["uncertainty_summary"] = metrics
         reconstruction.setdefault("active", {})["trace_metadata"] = trace_metadata
         reconstruction.setdefault("active", {})["round"] = int(round_number)
         save_json(reconstruction, recon_path)
@@ -686,7 +571,7 @@ def run_active_demo(
         record = {
             "round": int(round_number),
             "backend": reconstruction.get("backend", "unknown"),
-            "observation_backend": observation_backend,
+            "observation_backend": observation.backend,
             "n_sources": int(len(current_world["acquisition"]["sources"])),
             "sources": [_copy_point(p) for p in current_world["acquisition"]["sources"]],
             "world_path": str(world_path),
@@ -696,7 +581,7 @@ def run_active_demo(
             "trace_metadata": trace_metadata,
             "best_candidate": _compact_best(reconstruction),
             "physical_score": physical_score,
-            "uncertainty_summary": uncertainty_summary,
+            "uncertainty_summary": metrics,
             "selected_next_source": selection,
         }
         round_records.append(record)
@@ -710,7 +595,7 @@ def run_active_demo(
 
     summary: dict[str, Any] = {
         **base_metadata(),
-        "version": "0.7.2",
+        "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
         "mode": "active-demo",
         "backend": summarize_backends(r["backend"] for r in round_records),
         "observation_backend": summarize_backends(r["observation_backend"] for r in round_records),
@@ -737,18 +622,18 @@ def run_active_demo(
         },
         "trace_layout": "shot_time_receiver",
         "notes": [
-            "v0.7.2 active-demo is a deterministic heuristic active-sensing loop.",
+            "Source selection uses deterministic heuristics.",
             "It re-simulates cumulative sequential shots each round instead of storing incremental shot updates.",
             "Sequential active run files use a stable (shot, time, receiver) trace layout, including one-shot rounds.",
             "The selected next source is based on geometric spread and reconstruction uncertainty, not optimal experimental design.",
         ],
     }
     summary_path = root / "active_summary.json"
-    save_json(summary, summary_path)
-    report_path = _write_active_report(summary, reports_dir / "active_report.html")
+    report_path = reports_dir / "active_report.html"
     summary["summary_path"] = str(summary_path)
     summary["report_path"] = str(report_path)
     save_json(summary, summary_path)
+    _write_active_report(summary, report_path)
     return summary
 
 
@@ -764,6 +649,10 @@ def _round_float(value: Any, digits: int = 4) -> float | None:
         return None
 
 
+def _source_count(summary: dict[str, Any]) -> int:
+    return len(summary.get("source_history", [])) or int(summary.get("round_count") or len(summary.get("rounds", [])))
+
+
 def active_score_from_summary(summary: dict[str, Any]) -> float:
     """Return a lightweight active-run score for comparing active demos.
 
@@ -773,8 +662,7 @@ def active_score_from_summary(summary: dict[str, Any]) -> float:
     final = summary.get("final_physical_score", {}) or {}
     iou = float(final.get("iou", final.get("reconstruction_score", 0.0)) or 0.0)
     norm_center = float(final.get("normalized_center_error", 0.0) or 0.0)
-    n_sources = int(len(summary.get("source_history", [])) or summary.get("round_count", 0) or 0)
-    return float(100.0 * iou - 20.0 * norm_center - 0.25 * n_sources)
+    return float(100.0 * iou - 20.0 * norm_center - 0.25 * _source_count(summary))
 
 
 def collect_active_leaderboard(paths: list[str | Path]) -> dict[str, Any]:
@@ -787,11 +675,13 @@ def collect_active_leaderboard(paths: list[str | Path]) -> dict[str, Any]:
         except Exception as exc:
             rows.append({"path": str(summary_path), "error": str(exc)})
             continue
-        final = summary.get("final_physical_score", {}) or {}
-        initial = None
         rounds = summary.get("rounds", [])
-        if rounds:
-            initial = rounds[0].get("physical_score", {}) or {}
+        initial = rounds[0].get("physical_score", {}) if rounds else {}
+        last = rounds[-1] if rounds else {}
+        final = summary.get("final_physical_score") or last.get("physical_score") or last
+        final_score = summary.get("final_reconstruction_score")
+        if final_score is None:
+            final_score = summary.get("final_iou", _score_value(final))
         unc = summary.get("final_uncertainty_summary", {}) or {}
         row = {
             "path": str(summary_path),
@@ -801,8 +691,9 @@ def collect_active_leaderboard(paths: list[str | Path]) -> dict[str, Any]:
             "strategy": summary.get("strategy"),
             "pool_preset": summary.get("pool_preset"),
             "round_count": int(summary.get("round_count", len(rounds) or 0)),
-            "n_sources": int(len(summary.get("source_history", []))),
-            "final_iou": _round_float(final.get("iou"), 4),
+            "n_sources": _source_count(summary),
+            "final_iou": _round_float(final.get("iou", summary.get("final_iou")), 4),
+            "final_reconstruction_score": final_score,
             "initial_iou": _round_float(initial.get("iou") if isinstance(initial, dict) else None, 4),
             "score_delta": _round_float(summary.get("score_delta"), 4),
             "center_error": _round_float(final.get("center_error"), 4),
@@ -810,95 +701,17 @@ def collect_active_leaderboard(paths: list[str | Path]) -> dict[str, Any]:
             "center_effective_candidates": _round_float(unc.get("center_effective_candidates"), 3),
             "center_top_probability": _round_float(unc.get("center_top_probability"), 4),
             "runtime_seconds": _round_float(summary.get("runtime_seconds"), 3),
-            "score": round(active_score_from_summary(summary), 3),
+            "score": round(active_score_from_summary({**summary, "final_physical_score": final}), 3),
             "source_history": summary.get("source_history", []),
         }
         rows.append(row)
     rows.sort(
         key=lambda r: (
             1 if "error" in r else 0,
-            -float(r.get("score", -1.0e99) or -1.0e99),
-            -float(r.get("final_iou", -1.0) or -1.0),
-            float(r.get("center_error", 1.0e99) or 1.0e99),
+            -r.get("score", float("-inf")),
+            -r["final_iou"] if r.get("final_iou") is not None else float("inf"),
+            r["center_error"] if r.get("center_error") is not None else float("inf"),
             str(r.get("strategy", "")),
         )
     )
     return {"active_leaderboard": rows}
-# --- v0.9.2 release-candidate active-summary compatibility -----------------------
-# Keep this wrapper small and backward compatible. Older active summaries did not
-# always carry a dedicated final_reconstruction_score even though their final
-# round contained the physical reconstruction score.
-try:
-    from .metadata import __version__ as _ws_v092_version
-    from .io import save_json as _ws_v092_save_json
-
-    def _ws_v092_score_from_active_summary(summary):
-        for key in ("final_reconstruction_score", "final_iou"):
-            value = summary.get(key) if isinstance(summary, dict) else None
-            if isinstance(value, (int, float)):
-                return float(value)
-        final_physical = summary.get("final_physical_score", {}) if isinstance(summary, dict) else {}
-        if isinstance(final_physical, dict):
-            for key in ("reconstruction_score", "iou"):
-                value = final_physical.get(key)
-                if isinstance(value, (int, float)):
-                    return float(value)
-        rounds = summary.get("rounds", []) if isinstance(summary, dict) else []
-        if isinstance(rounds, list) and rounds:
-            final_round = rounds[-1] if isinstance(rounds[-1], dict) else {}
-            physical = final_round.get("physical_score", {}) if isinstance(final_round, dict) else {}
-            if isinstance(physical, dict):
-                for key in ("reconstruction_score", "iou"):
-                    value = physical.get(key)
-                    if isinstance(value, (int, float)):
-                        return float(value)
-            for key in ("reconstruction_score", "iou"):
-                value = final_round.get(key) if isinstance(final_round, dict) else None
-                if isinstance(value, (int, float)):
-                    return float(value)
-        return None
-
-    if "_ws_v092_original_run_active_demo" not in globals() and "run_active_demo" in globals():
-        _ws_v092_original_run_active_demo = run_active_demo
-
-        def run_active_demo(*args, backend: str = DEFAULT_BACKEND, **kwargs):
-            summary = _ws_v092_original_run_active_demo(*args, backend=backend, **kwargs)
-            if isinstance(summary, dict):
-                summary["version"] = __version__
-                summary["schema_version"] = ARTIFACT_SCHEMA_VERSION
-                summary["artifact_schema_version"] = ARTIFACT_SCHEMA_VERSION
-                final_score = _ws_v092_score_from_active_summary(summary)
-                if final_score is not None:
-                    summary["final_reconstruction_score"] = float(final_score)
-                out_dir = kwargs.get("out_dir")
-                if out_dir is None and args:
-                    out_dir = args[0]
-                if out_dir is not None:
-                    try:
-                        _ws_v092_save_json(summary, Path(out_dir) / "active_summary.json")
-                    except Exception:
-                        pass
-            return summary
-
-    if "_ws_v092_original_collect_active_leaderboard" not in globals() and "collect_active_leaderboard" in globals():
-        _ws_v092_original_collect_active_leaderboard = collect_active_leaderboard
-
-        def collect_active_leaderboard(paths):
-            result = _ws_v092_original_collect_active_leaderboard(paths)
-            if isinstance(result, dict):
-                rows = result.get("active_leaderboard")
-                if not isinstance(rows, list):
-                    rows = result.get("leaderboard")
-                if isinstance(rows, list):
-                    for row in rows:
-                        if not isinstance(row, dict) or isinstance(row.get("final_reconstruction_score"), (int, float)):
-                            continue
-                        for key in ("final_iou", "score_delta"):
-                            value = row.get(key)
-                            if isinstance(value, (int, float)):
-                                row["final_reconstruction_score"] = float(value)
-                                break
-            return result
-except Exception:
-    pass
-# --- end v0.9.2 active-summary compatibility ------------------------------------

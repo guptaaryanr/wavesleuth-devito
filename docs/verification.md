@@ -1,0 +1,850 @@
+# Verification of the acoustic model
+
+Build and test as in [build.md](build.md). Run `ctest --test-dir build/release -V`
+for the raw errors from the analytical experiments. The independent serial
+implementation, dense matrix model and Devito check different sources of
+error. [Full comparison metrics](../benchmarks/results/reference/comparison.json)
+supplement the rounded values below.
+
+## Testing the serial wave update with smooth fields
+
+These are independent checks of `WaveStepper`. The only inputs from the
+solver are the previous and current planes. All reference fields, spatial
+symbols and error reductions use double precision. Tests run in float32
+and float64 for both spatial orders. No shot interpolation or external
+solver is involved.
+
+### Criteria fixed before running the experiments
+
+Measure the final absolute grid norm
+$E_2=(h_xh_z\sum |u-u_*|^2)^{1/2}$, its ratio to the reference norm
+and the maximum absolute error $E_\infty$. The observed rate is
+$\log_2(e_{\rm coarse}/e_{\rm fine})$ using the relative grid norm.
+Use all adjacent pairs of three levels. Pressures have order-one scale.
+
+| Experiment | Rate on each pair | Additional limits |
+|---|---|---|
+| Space, second order | 1.8–2.2 | Finest relative error < 0.01 and maximum < 0.025 |
+| Space, fourth order | 3.65–4.25 | Finest relative error < 0.0001 and maximum < 0.00025 |
+| Time, no loss | 1.8–2.2 | Finest relative error < 0.001 and maximum < 0.001 |
+| Time, sponge loss | 0.75–1.25 | Finest relative error < 0.01 and maximum < 0.025 |
+| Standing waves | Compare measured phase speed with the discrete symbol to 0.00003 in float32 or 5e-12 in float64, relative to physical speed | At the finest spacing, maximum continuous field error < 0.06 for order two or 0.01 for order four |
+| Free evolution | 4,000 intervals, sample every 20 | Relative energy drift < 5e-4 in float32 or 2e-11 in float64. Maximum discrete field error < 0.002 or 2e-10 respectively |
+| Free decay with sponge | 300 updates, sample every step | Maximum energy budget defect relative to initial energy < 2e-4 in float32 or 5e-12 in float64. Energy stays positive and decreases by at least 10% overall |
+
+The rate bands allow higher terms at the coarsest wavelength of six
+intervals and the first interval supplied exactly. The finest spatial
+test has $\theta_x=\pi/12$ and $\theta_z=\pi/20$. From the Taylor
+coefficients in [the derivation](numerics.md), the leading fractional
+eigenvalue errors are about 0.0044 and 0.000036. The spatial limits
+allow for propagation of this residual over about one third of a period.
+The lossless time test reaches a modal phase near 2.2 radians with
+32 steps. Expanding $2\arcsin(\omega k/2)$ predicts a relative field
+error near 0.0006. The sponge limit allows a percent at the last level
+for a first-order loss term. Frequency recovery inverts a cosine with
+smallest step phase about 0.125. Its relative sensitivity is about 64,
+so the phase tolerances allow several times that factor times machine
+epsilon. Over 4,000 steps the single-precision accumulation scale
+$4000\epsilon$ is about 0.00048. The field allows extra phase drift
+and double-precision checks allow roundoff in computing the reference.
+For the shorter decay run allow several times $300\epsilon$ for field
+and damping arithmetic and more for double-precision reductions. The
+wave travels several domain lengths through a wide loss region, so the
+10% floor requires a measurable signal for checking the energy budget.
+These are experiment-specific checks, without a universal roundoff bound.
+
+### Separating space, time and damping
+
+Let $L_x=1.2$, $L_z=0.8$, $X=x/L_x$, $Z=z/L_z$ and
+$\phi=\sin(4\pi X)\sin(2\pi Z)$. Both initial planes are sampled from the
+specified solution. A run with $N$ time intervals advances $N-1$ times.
+All Dirichlet edges start at exactly zero. Dense loads use $t_n=n k$.
+
+**Continuous manufactured solution.** Choose
+$c=1+0.1\cos(2\pi X)\cos(\pi Z)$, $f(t)=1+t+20t^2$ and
+$u=\phi f$. With $\lambda=(4\pi/L_x)^2+(2\pi/L_z)^2$, the PDE requires
+
+$$
+s(x,z,t)=\phi(x,z)[40/c(x,z)^2+\lambda f(t)].
+$$
+
+The centred time difference of a quadratic is exact. Fix $T=0.15$ s and
+$k=T/16$, then refine both axes from 12 × 10 through 24 × 20 to 48 × 40
+**intervals**. These are unequal spacings. The largest CFL is about 0.66.
+Only the spatial operator has a truncation residual on the exact solution.
+
+**Time integration.** Hold the 12 × 10 grid fixed with $c=1$ and
+Dirichlet walls. Use the exact continuous-time solution of the *spatially
+discretised* problem, $u=\phi\cos(\sqrt{\lambda_h}\,t)$, with
+$\lambda_h$ from the spatial symbol for each order. This removes the
+spatial error floor. Take 8, 16 and 32 intervals up to $T=0.17$ s.
+
+**Forward damping.** On the same fixed grid restore the variable speed
+and add a three-interval quadratic sponge with strength 5 and zero
+exterior. Prescribe $u=f(t)$ at all physical nodes, including the edge.
+To isolate damping, use the exact spatially discrete forcing
+
+$$
+s=40/c^2+\eta(1+40t)+(K_h\mathbf{1}) f(t).
+$$
+
+Only missing neighbours contribute to $K_h\mathbf{1}$. Per axis their
+weights divided by $h^2$ are 1 at an endpoint for second order, or
+$4/3-1/12$ at the endpoint and $-1/12$ one node inside for fourth order.
+The remaining differential residual is exactly $20\eta k$ in real
+arithmetic. Use 12, 24 and 48 intervals up to $T=0.15$ s.
+
+| Float64 test | Spatial order | Relative errors, coarse to fine | Pairwise rates | Finest $E_2$ | Finest $E_\infty$ |
+|---|---:|---|---|---:|---:|
+| Space | 2 | 0.06668, 0.01682, 0.004214 | 1.987, 1.997 | 0.003303 | 0.007170 |
+| Space | 4 | 0.008039, 0.0005375, 0.00003418 | 3.903, 3.975 | 2.68e-5 | 5.82e-5 |
+| Time | 2 | 0.008726, 0.002326, 0.0006001 | 1.908, 1.954 | 1.60e-4 | 2.70e-4 |
+| Time | 4 | 0.008291, 0.002210, 0.0005701 | 1.908, 1.954 | 1.68e-4 | 2.82e-4 |
+| Damped time | 2 | 0.003125, 0.001623, 0.0008265 | 0.945, 0.973 | 0.001414 | 0.002270 |
+| Damped time | 4 | 0.003028, 0.001571, 0.0007995 | 0.947, 0.974 | 0.001368 | 0.002151 |
+
+Float32 yielded spatial rates 1.987 and 1.997 for order two, 3.903 and
+3.977 for order four. Time rates ranged from 1.908 to 1.960 without
+loss and from 0.945 to 0.978 with loss. Increasing spatial order leaves
+the first-order damping error in place. The spatial results apply to a
+smooth medium and exact wall data. Discontinuous speed jumps and point
+injection need separate tests.
+
+### Directional phase speed
+
+On a unit square with $c=1$, the exact continuous pressure is
+$\sin(a\pi x)\sin(b\pi z)\cos(\omega t)$ with
+$\omega=\pi\sqrt{a^2+b^2}$. Use the same wavelength for modes (1,7)
+and (5,5), tilted 8.13° and 45° from the z axis. The four travelling
+components of each standing wave share one discrete frequency by
+reflection symmetry. Set $h=1/N$, $k=0.36h$ and $T=0.54$ s.
+
+Project each computed plane onto its initial sine shape to obtain $A_n$.
+Fit the scalar recurrence by least squares to avoid dividing by a single
+near-zero sample. The measured frequency $\widehat\omega$ obeys
+
+$$
+\cos(k\widehat\omega)=
+\frac{\sum_n A_n (A_{n-1}+A_{n+1})}{2\sum_n A_n^2}.
+$$
+
+The table reports $\widehat\omega/\omega$ in float64 and the accumulated
+phase error $(\widehat\omega-\omega)T$ in radians. This measures the
+frequency difference, excluding the initial phase offset from seeding
+two continuous planes. The separate field error includes that offset.
+
+| Order | $N$ | Intervals per wavelength | Speed (1,7) | Speed (5,5) | Directional difference | Phase errors (1,7), (5,5) |
+|---|---:|---:|---:|---:|---:|---|
+| 2 | 16 | 4.53 | 0.933125 | 0.969788 | 0.03666 | −0.8022, −0.3624 |
+| 2 | 32 | 9.05 | 0.983297 | 0.992533 | 0.009236 | −0.2004, −0.08957 |
+| 2 | 64 | 18.10 | 0.995827 | 0.998139 | 0.002312 | −0.05006, −0.02233 |
+| 4 | 16 | 4.53 | 0.993617 | 1.005811 | 0.01219 | −0.07657, +0.06971 |
+| 4 | 32 | 9.05 | 1.001447 | 1.002303 | 0.0008559 | +0.01735, +0.02762 |
+| 4 | 64 | 18.10 | 1.000576 | 1.000632 | 0.00005516 | +0.006915, +0.007577 |
+
+Maximum absolute discrepancy from the fully discrete phase-speed symbol
+was 2.73e-14 in float64 and 1.56e-8 in float32. The finest continuous
+field maximum errors across directions were 0.0278 and 0.00403 for
+orders two and four. The fourth-order near-axis wave changes from
+lagging to leading as the spatial phase deficit shrinks faster than
+the time discretisation's phase advance. The two directions' difference
+shrinks by roughly 16 per doubling near the fine end for order four.
+A single direction at one Courant number can therefore hide dispersion.
+
+### Long runs and energy loss
+
+Use the [half-step energy](numerics.md) with effective mass $m+k\eta/2$.
+Independently evaluate its cross-time stiffness product with the
+dimensionless three-point negative second difference $B$. For each axis,
+use $a^T B b / h^2$ for successive planes $a,b$, adding
+$(B a)^T(B b)/(12h^2)$ at order four. This factorisation holds on the
+Dirichlet interior. With zero extension, include one additional product
+$a_i b_i/(12h^2)$ at each endpoint because the exterior neighbour has
+$B a=-a_i$ there. Include cell area throughout.
+
+For free oscillation choose 24 × 20 intervals, $k=0.015$, the original
+rectangle, $c=1$, Dirichlet walls and the exact **fully discrete**
+solution $\phi\cos(n\theta)$, $\theta=2\arcsin(k\sqrt{\lambda_h}/2)$.
+This isolates roundoff over 60 seconds, about 124–125 periods. Compare
+energy with the initial half-step and pressure with the discrete mode
+every 20 intervals through index 4,000.
+
+For free decay use the heterogeneous sponge grid from the damped
+refinement test, $k=0.02$, $u^0=u^1=\phi$ and no forcing. Accumulate
+$Q$ by adding $k h_x h_z\sum\eta[(u^{n+1}-u^{n-1})/(2k)]^2$ at each of
+300 updates. The defect is the largest $|(E+Q)/E_0-1|$.
+
+| Precision | Order | Peak relative drift, free | Peak field error, free | Final $E/E_0$, damped | Peak budget defect |
+|---|---:|---:|---:|---:|---:|
+| float32 | 2 | 1.33e-6 | 9.00e-6 | 1.69e-5 | 2.36e-7 |
+| float32 | 4 | 3.54e-6 | 6.80e-6 | 1.31e-5 | 2.27e-7 |
+| float64 | 2 | 3.11e-15 | 1.46e-13 | 1.69e-5 | 1.11e-15 |
+| float64 | 4 | 2.11e-15 | 9.10e-14 | 1.31e-5 | 1.33e-15 |
+
+Float32 resolves the refinement trends here, but its accumulated error
+is much larger than float64 on the same discrete trajectory. Use double
+precision for reference energy diagnostics. The integrated loss accounts
+for the measured decay. Reflection from the lossy region is a distinct
+question addressed by the pulse experiments.
+
+## Pulse travel times, reflection and absorption
+
+These are independent checks of the complete serial forward call in
+[test_pulses.cpp](../native/tests/test_pulses.cpp). They use the
+[discrete time convention](numerics.md) and an analytical solution for
+the *continuous* wave equation. They require only C++.
+
+### What arrives at a receiver?
+
+A 2D point source produces a trailing response. Its peak is a poor marker
+of geometrical travel time. Instead, fire identical grid loads
+simultaneously at every interior z node on one vertical line. Before the
+ends influence the midline the solution is independent of z there.
+The load occupies one column of width $h_x$, so its 1D distributional
+strength is $h_x q(t)$ for the unscaled grid injection.
+
+Let $t_0=1.5/f$ and $F(\tau)=\tau\exp[-(\pi f\tau)^2]$. The Ricker
+signal is $q(t)=F'(t-t_0)$. Multiplying the wave equation by $c^2$
+and integrating the 1D wave Green function gives the outgoing pressure
+
+$$
+u(t)=\frac{h_x c_1}{2}\,A\,F(t-t_0-T).
+$$
+
+Here $T$ is the sum of path lengths divided by their respective speeds.
+The direct factor $A$ is one. The omitted initial tail $|F(-t_0)|$ is
+below $10^{-8}$ of peak $|F|$. For a planar speed jump, continuity of
+pressure and its normal derivative gives $1+R=A_t$ and
+$(1-R)/c_1=A_t/c_2$. Thus $R=(c_2-c_1)/(c_2+c_1)$ and
+$A_t=1+R$. A zero-pressure wall instead gives $R=-1$.
+
+The predicted arrival is the central zero crossing at $t_0+T$, bracketed
+by opposite-signed lobes. Trace row $n$ stores field $u^{n+1}$, so use
+$(n+1)\Delta t$ as field time. Interpolate linearly between the two
+samples bracketing the crossing. No time or amplitude fitting is used
+for the waveform comparison.
+
+### Geometry and wall position
+
+Use double precision, spatial order four, 177 × 81 nodes,
+$h_x=1/128$, $h_z=1/8$, $\Delta t=1/512$, 676 time samples and $f=5$.
+All distances use the same length unit and times are in seconds. The
+emitting column is at $x_s=48h_x$. The receivers are at $56h_x$ and
+$112h_x$, both at $z=5$. The coarse transverse spacing is deliberate.
+Only the uniform transverse mode is needed. Even the start of the
+transverse sponge is two length units from the receivers. The fastest
+case without that sponge has $c_2=1.5$ and five units to each transverse
+wall. Neither end contributes a physical arrival during these records.
+
+The uniform medium has $c_1=1$. The layered test sets $c_2=1.5$ from
+column 84 onward and places the continuum interface halfway between
+columns 83 and 84. Check the transmitted pulse at the far receiver and
+the positive reflection at the near one. The other runs use the near
+receiver for the left-wall echo. All measurement windows precede the
+corresponding right-wall returns.
+
+The pressure-release boundary fixes $u_0=0$. With zero exterior values,
+the fourth-order stencil instead has $u_{-1}=u_{-2}=0$. Its long-wave
+wall location follows from the zero-frequency recurrence. The characteristic
+polynomial is proportional to $(r-1)^2(r^2-14r+1)$, so the bounded
+correction to a unit-slope profile is $u_i=i+\mu+B r^i$ with
+$r=7-4\sqrt{3}$. Imposing both zeros gives $B=r^2/(1-r)$ and
+$\mu=1-r/(1-r)$. The outer profile extrapolates to zero at
+$x=-\mu h_x$. Use this low-frequency prediction for the echo, allowing
+for finite-frequency dispersion. The two wall times differ by about
+7.38 samples.
+
+### Acceptance criteria set before execution
+
+- In each gate of half-width 0.15 s about the predicted crossing,
+  require arrival error below half a time step and relative waveform
+  $L^2$ error below 2.5% in the uniform medium or 4.5% at the interface.
+  Compare signed pressures with the absolute analytical normalization.
+  Report the phase difference of the gated Fourier coefficients at $f$.
+  No sample shift or rescaling is allowed.
+- At 25.6 nodes per dominant wavelength and 102.4 samples per period,
+  the [dispersion symbol](numerics.md) gives an axial phase-speed error
+  around $1.4\times10^{-4}$ at $f$ in the first medium. A half-step
+  allows for bandwidth and wall extrapolation while detecting a full-row
+  indexing error. The wider waveform allowance at the jump accounts for
+  representing a discontinuity halfway between material samples.
+- Use a 24-node quadratic sponge of strength 80. Check the early direct
+  wave against the same analytical pulse, then require the near-receiver
+  trace norm from 0.5625 s through the last computed row to be below
+  25% of the undamped zero-exterior norm in that interval. This allows
+  at most 6.25% of the late squared pressure integral. The interval
+  includes returns from the start of the damping layer and the wall.
+  Weak-loss transport predicts a two-way amplitude factor
+  $\exp(-c_1\eta_{\max} W/3)=\exp(-5)$ for width $W=24h_x$. This is
+  only a scale estimate because loss near the wall is strong. The
+  acceptance limit allows appreciable reflection from the taper itself.
+
+### Measurements
+
+GCC 13.3, double precision. Arrival error is measured minus predicted.
+Phase is the argument of the measured Fourier coefficient times the
+conjugate of the predicted one, using a negative exponential. The last
+column projects measured pressure onto the unit-factor analytical pulse
+as a separate amplitude diagnostic.
+
+| Pulse | Predicted s | Measured s | Error in steps | Relative $L^2$ | Phase rad | Measured factor |
+|---|---:|---:|---:|---:|---:|---:|
+| Uniform, far | 0.800000 | 0.799919 | −0.0413 | 0.00231 | 0.00206 | 1.00021 |
+| Pressure-release wall | 1.112500 | 1.112369 | −0.0671 | 0.00374 | 0.00334 | −1.00020 |
+| Transmitted | 0.725781 | 0.725704 | −0.0393 | 0.00213 | 0.00182 | 1.19995 |
+| Interface reflection | 0.792188 | 0.792112 | −0.0385 | 0.00890 | 0.00110 | 0.20108 |
+| Zero exterior | 1.126916 | 1.126813 | −0.0528 | 0.00301 | 0.00278 | −1.00021 |
+| Sponge, near direct | 0.362500 | 0.362490 | −0.0052 | 0.00044 | 0.00026 | 1.00021 |
+
+The positive interface echo and the stronger transmitted wave agree
+with the predicted factors 0.2 and 1.2. Both wall reflections reverse
+polarity. The sponge left **16.84%** of the undamped return norm, or
+2.84% of the late squared pressure integral at this receiver.
+
+The remaining signal is much larger than the weak-loss estimate. To
+separate the wall from the taper, repeat with 24 extra nodes on every
+side, shifting the original sources and receivers by the same offset.
+Double the sponge width and quadruple its strength. At distance $d$
+nodes from the original edge, the damping is unchanged because
+$320[(48-d-24)/48]^2=80[(24-d)/24]^2$ inside the original sponge.
+The extended wall's nominal echo now centres at 1.502 s, beyond the
+record. The late traces differ by only 1.94% of the bare-wall norm.
+Most of the residual therefore persists when the wall is moved away,
+consistent with backscatter from the damping profile. This result applies
+to this pulse at normal incidence. It gives no general reflection bound
+for a point source, oblique incidence or other sponge settings.
+
+## Discrete checks and backend agreement
+
+The [near-limit test](../native/tests/test_acoustic.cpp) uses the highest
+Dirichlet mode on a square with 64 intervals per axis. At 99.9% of the
+respective limits, maximum centre errors against the exact recurrence
+through time index 400 were 1.46e−13 and 6.90e−13. At 101%, the predicted
+growth factors are 1.321 and 1.319 per step. The solver rejects both
+configurations. A separate 3–4–5 spacing test exercises exact equality.
+
+Use the [shot convention](numerics.md) including the row offset, sparse
+kick and corner masses. Check interpolation weights and impulse scaling
+within 100 units of machine epsilon at the relevant scale.
+
+For clean, nonzero float32 traces, final fields and saved-frame stacks,
+require relative Euclidean error at most **0.0005** for each array and
+maximum absolute discrepancy at most **0.001 times its reference peak**.
+Use the [independent check](../tools/check_forward_contract.py)
+as the norm budget. Over 360 steps $360\epsilon_{32}\simeq4.3\times10^{-5}$
+sets a useful accumulation scale. The factor of about twelve allows for
+different arithmetic ordering, coordinate rounding and generated fast
+math. Twice the norm budget allows a localised peak error. These are
+engineering tolerances for the selected well-resolved, finite runs, not a
+general forward error bound. Avoid pointwise relative errors at zero
+crossings. Require exact shapes, dtype, shot order, zero clean end rows,
+time and coordinate metadata. Check both storage modes, heterogeneous
+and homogeneous media, unequal spacings, both shot modes and boundaries.
+Report absolute discrepancies as well as normalised errors.
+
+For the separate double-precision check against dense float64 difference
+matrices, use the same positions, arithmetic precision and pulse convention.
+Allow relative norm error up to $2\times10^{-11}$ and peak-scaled error
+up to $4\times10^{-11}$. At 360 steps the norm allowance is about
+250 times $360\epsilon_{64}$, covering the dense matrix reductions,
+subtractive cancellation in the stencil and weak signals in limited
+aperture geometry. A one-row indexing error would be much larger.
+
+For the four canonical reconstructions compare winning geometry or mask
+and solve counts exactly. Report mismatch changes and any change of
+winner even when individual traces agree. Noise and inversion can amplify
+small floating-point changes. A trace bound alone gives no bound on model
+error. Preserve the seven-case Devito regression separately.
+
+[The check](../tools/check_forward_contract.py) takes the same input
+velocity array and implements the discrete equations in float64 with dense
+one-dimensional derivative matrices and tensor-product hats. It checks
+shape, dtype, trace endpoints and relative Euclidean errors for the traces,
+the last shot's full wavefield, its final plane and returned snapshots.
+The comparison threshold is $5\times10^{-4}$ for these cases. This allows
+margin for float32 accumulation but still distinguishes both a one-sample
+shift (0.147 trace error on the circle) and replacing the injection
+denominator with $m+kd$ (0.0451 on the simultaneous case), measured by
+perturbing the reference separately.
+
+| Input | Rolling trace error | Saved trace error | Full field error |
+| --- | ---: | ---: | ---: |
+| circle-easy | 1.68e-5 | 1.68e-5 | 1.59e-5 |
+| mask-cell-easy | 2.23e-5 | 2.23e-5 | 1.86e-5 |
+| 17 × 13, unequal spacing, order two, simultaneous sources | 2.26e-6 | 2.26e-6 | 4.28e-6 |
+| Same grid, one sequential source | 1.51e-6 | 1.51e-6 | 5.06e-6 |
+
+### Forward errors
+
+The first three numeric columns give native float32 errors relative to
+Devito float32 using $\|a-b\|_2/\|b\|_2$ over each entire array. The
+last three use the [independent dense float64 model](../tools/check_forward_contract.py)
+as the reference for receiver traces. It uses tensor-product hats for
+acquisition and two dense matrix products per step, with the same
+application coordinates and velocity samples as the solvers.
+
+| Case | Traces | Final field | Frames | Native32 vs dense | Devito vs dense | Native64 vs dense |
+|---|---:|---:|---:|---:|---:|---:|
+| Circle | 1.656e−5 | 3.162e−5 | 1.531e−5 | 1.712e−6 | 1.661e−5 | 7.215e−15 |
+| Ellipse | 1.683e−5 | 3.111e−5 | 1.506e−5 | 1.557e−6 | 1.690e−5 | 7.395e−15 |
+| Mask | 2.237e−5 | 3.079e−5 | 1.908e−5 | 1.453e−6 | 2.234e−5 | 8.050e−15 |
+| Limited angle | 5.795e−5 | 3.310e−5 | 1.589e−5 | 7.594e−7 | 5.750e−5 | 1.683e−14 |
+| Uniform simultaneous | 3.362e−6 | 1.120e−5 | 6.105e−6 | 5.390e−7 | 3.474e−6 | 8.566e−16 |
+| Uniform single | 3.570e−6 | 1.141e−5 | 7.175e−6 | 7.064e−7 | 3.731e−6 | 1.127e−15 |
+
+The first four cases use heterogeneous models and fourth-order space.
+The last two use a rectangular homogeneous model with unequal spacings
+and second-order space. Saving fields gave identical traces to using
+rolling buffers alone in each backend. Coordinate arrays, times and
+velocity models agreed exactly. Across backends the largest absolute
+sample differences were 1.033e−9 for traces, 2.525e−9 for the final
+field and 2.503e−9 for snapshots. The largest difference normalised by
+the Devito array peak was 8.009e−5. All stayed within the preset limits.
+
+#### Where the differences arise
+
+The native solver uses neighbour differences, forming the fourth-order
+numerator as 16 times the near difference minus the far difference.
+It rounds the inverse squared spacing once from double precision and
+adds an increment to the current field. The inspected Devito 4.8.23
+generated C combined weighted neighbour sums, formed reciprocals from
+float32 spacings and step size and evaluated the algebraic equivalent
+
+$$
+\frac{(\eta/k)u^n + L_hu^n + (m/k^2)(2u^n-u^{n-1})}
+     {m/k^2+\eta/k}.
+$$
+
+The compiler used fast math for that generated kernel. Floating-point
+rounding therefore differs even before sparse operations. Native computes
+fractional cell positions in double before casting. Devito constructs
+them in generated single-precision arithmetic. At limited angle the
+Devito discrepancy from the dense reference is 5.75e−5 and the native
+float32 discrepancy is 7.59e−7. The double-precision check reduces the
+latter to 1.68e−14. This supports a rounding explanation. The experiment
+does not assign the entire difference to a particular operation.
+
+On this x86-64 host a Devito call also left gradual underflow disabled
+on the calling thread. The script collects **all** native results first,
+then repeats each native solve after Devito. The largest relative trace
+change was 7.35e−7. This is small compared with the difference between
+solvers, although the [runtime effect](performance.md) is large. Use a
+fresh process for performance comparisons.
+
+### Inversion results
+
+Replaying Devito reproduced the [seven-case baseline](../benchmarks/results/reference/baseline.json)
+exactly on this host. Native trace hashes changed. All seven native runs
+gave the same winning parameters or mask, physical scores, game scores,
+candidate counts and forward counts. The table gives the native best
+mismatch minus the Devito best mismatch. Each solver generated its own
+observations and model predictions.
+
+| Challenge | Inversion runs | Physical IoU | Mismatch change |
+|---|---:|---:|---:|
+| `circle-easy` | 50 | 0.800000 | −5.737e−6 |
+| `ellipse-easy` | 50 | 0.786667 | −7.950e−6 |
+| `circle-radius-velocity-staged` | 200 | 0.895161 | −2.896e−6 |
+| `mask-cell-easy` | 171 | 1.000000 | 0 |
+| `circle-noisy` | 50 | 0.800000 | −6.062e−6 |
+| `circle-limited-angle` | 50 | 0.738806 | +1.351e−8 |
+| `circle-radius-velocity` | 226 | 0.011111 | −6.855e−6 |
+
+The joint radius and velocity search still selected a poor reconstruction.
+The staged search on the same data recovered a substantially better
+geometry with 26 fewer runs. Agreement on the poor result illustrates
+why a forward solver check alone cannot establish inverse accuracy.
+
+As an additional check, native inversion of the Devito circle observation
+kept the same winner and 50 runs. The mismatch became 0.40709456.
+The result retained `observation_backend=devito` and `backend=native`.
+A native blind ellipse run kept only the background velocity and no
+saved fields in its public observation. The blind score and a two-round
+active sensing run both passed strict validation.
+
+## CPU equivalence and concurrency
+
+The [CPU tests](../native/tests/test_cpu.cpp) compare each path with serial
+C++ before comparing team sizes and schedules.
+
+### Acceptance criteria set before running
+
+For each of the traces, final plane and snapshot stack, require the
+reference shape and finite values. With reference array $u$, difference
+$e$, $N=n_t-2$ updates per shot and machine epsilon $\epsilon$, require
+
+$$
+\|e\|_2 \le B\|u\|_2,\qquad
+\|e\|_\infty \le 2B\|u\|_\infty,\qquad
+B=4\max(16,N)\epsilon .
+$$
+
+An all-zero reference must stay exactly zero. The two norms detect
+distributed phase drift and local outliers respectively. A change in
+the rounding of a few arithmetic operations per stable step can give
+coherent phase differences proportional to $N\epsilon$. Allow four
+times that scale and a 64-epsilon floor for forming coefficients,
+injection and interpolation. Allow twice as much at a single peak.
+These are regression budgets for the specified small tests. They
+are tighter than the Devito comparison
+because both CPU paths share the same material, pulse and stencils
+for sparse points. They give no general forward error bound.
+
+Within one executable the OpenMP runs must also match their one-worker
+run **bit for bit**, including signed zeros. Each update depends only on
+the preceding planes, with a fixed addition order for coincident source
+loads. Partitioning rows therefore has no numerical reason to change
+the result. Apply the same exact check to repeated calls after model
+changes, disabled sampling and exceptions.
+
+### Test design
+
+Exercise both precisions, both spatial orders and all three boundaries.
+Five-node dimensions expose stencils with only a narrow interior.
+Odd lengths exercise vector tails, uneven partitions and workers with
+no interior rows. Use unequal spacings, a clipped sponge, discontinuous
+speeds, coincident sources and receivers, fractional coordinates,
+endpoints, simultaneous and sequential shots, and both snapshot modes.
+Compare the shortest legal shot and a 241-level run at 99% of each
+order's conservative CFL limit. Each precision covers the following
+seven cases for each combination of order and boundary.
+
+| Grid | Levels | Shots | Saved fields |
+|---|---:|---|---|
+| 5 × 5 | 3 | Simultaneous | Yes |
+| 5 × 23 | 27 | Sequential | Yes |
+| 19 × 5 | 41 | Simultaneous | Yes |
+| 32 × 32 | 60 | Sequential | No |
+| 35 × 43 | 79 | Simultaneous | Yes |
+| 67 × 65 | 31 | Simultaneous | No |
+| 19 × 19 | 241 | Simultaneous | Yes |
+
+Run with 1, 2 and 4 workers and include 6 on a narrow grid. Switch
+between static and dynamic scheduling in the runtime control variable.
+Only builds using `schedule(runtime)` follow that variable. Also call
+two distinct solver instances from an enclosing OpenMP team with
+only one active level allowed. No two callers share a mutable solver.
+Repeated runs deliberately store the input velocity first in the
+final plane and then in the trace buffer. This checks that the model
+has been consumed before outputs are overwritten or resized.
+
+To check numerical failures without violating CFL, take
+$k=\sqrt{\mathrm{max}_{\rm finite}}/16$, spacing $6k$ on both axes,
+speed 1.5, order two and a pulse peaking on the first step. With 128
+coincident sources the injection alone reaches $128(1.5)^2/256=1.125$
+times the largest finite field value. With 80 sources it reaches only
+0.703125 of that value. The next homogeneous update at the centre
+multiplies this by $2-4(1.5/6)^2=1.75$, exceeding the range before
+the negligible second pulse. Both failures must escape as exceptions
+on the caller thread. Reusing the same solver at speed 0.5 must recover.
+
+### Results
+
+GCC 13.3 Release on WSL 2 produced the following results. Counts are
+per precision. Each OpenMP build compares both optimized serial and
+one-worker OpenMP against the serial reference. It then compares the
+multi-worker results bytewise against the one-worker result.
+
+| Build | Comparisons per precision | Worst relative $L^2$ | Worst relative peak | Bitwise team checks |
+|---|---:|---:|---:|---|
+| Serial only | 42 | 0 | 0 | Unavailable mode rejected |
+| OpenMP static | 84 | 0 | 0 | Passed |
+| OpenMP runtime | 84 | 0 | 0 | Passed |
+
+The OpenMP runtime formed teams of 1, 2, 4 and 6 in the test's
+team-size probe. In the runtime build the two-worker calls used
+dynamic scheduling with a one-row chunk. Four and six workers used
+cyclic static scheduling with the same chunk. Both builds passed the
+nested and repeated calls. In a further 35 × 43 replay, the test set
+downward rounding on non-primary workers immediately before the solve.
+Both builds preserved the caller's rounding mode and reproduced the
+one-worker arrays bit for bit. OpenMP can replace pool threads between
+regions, so this check exercises the available runtime's behaviour.
+All builds rejected the invalid models and both overflows and
+reproduced the healthy controls on reuse.
+
+### Synchronization review
+
+In [the CPU kernel](../native/src/cpu.cpp), a worker reads the
+current plane and updates the previous plane at indices belonging
+only to its assigned rows. No neighbour reads use that destination.
+The loop barrier completes all stores and combines the integer error
+flag before the primary thread injects, samples and saves. An explicit
+barrier then publishes the updated field and shared stop decision.
+Workers rotate private pointers in the same order. The next loop's
+join prevents the primary thread from overwriting the stop flag
+before every worker has read it. Errors propagate after the parallel
+region. Invocations inside an active team use the optimized serial
+path, avoiding another active team.
+
+### Race detection limits
+
+On this WSL 2 host, GCC 13.3 and libgomp did not yield a usable
+ThreadSanitizer control. A four-worker static parallel loop wrote
+$a_i=2i$ for $0\le i<256$ to distinct elements. After the parallel
+region the main thread summed the array. Three ordinary runs returned
+65,280. With `-O1 -g -fopenmp -fsanitize=thread` three runs failed
+with an unexpected memory mapping. Adding `-fno-pie -no-pie` produced
+one mapping error, one segmentation fault and one race report on the
+read after the implicit join. These failures concern the control
+program. They provide no evidence about races in the solver.
+Bitwise repeatability can expose a race but cannot prove race freedom.
+
+LLVM 18.1.3 with libomp and Archer supplied the missing OpenMP
+synchronisation semantics. The disjoint control returned 65,280. A
+deliberately conflicting write to the same element produced a TSan
+data race report and exit status 66. With the detector active, both
+static and runtime builds passed the full CPU test with no race report.
+The instrumented application code is covered. The runtime itself and
+other uninstrumented modules are excluded from this check.
+
+For an instrumented check with Clang 18, ThreadSanitizer, libomp and
+Archer, adjust the library location to match your installation.
+
+```bash
+set -e
+mkdir -p build
+export OMP_TOOL_LIBRARIES="$(clang++-18 -print-resource-dir)/../../libarcher.so"
+test -f "$OMP_TOOL_LIBRARIES"
+export TSAN_OPTIONS=ignore_noninstrumented_modules=1:halt_on_error=1
+export ARCHER_OPTIONS=verbose=1 OMP_WAIT_POLICY=PASSIVE OMP_DYNAMIC=false
+for mode in static runtime; do
+  flags=()
+  if [ "$mode" = runtime ]; then flags+=(-DWAVESLEUTH_RUNTIME_SCHEDULE); fi
+  clang++-18 -std=c++20 -O1 -g -ffp-contract=off -fsanitize=thread -fopenmp \
+    -I native/include "${flags[@]}" native/src/{material,acoustic,cpu}.cpp \
+    native/tests/test_cpu.cpp -o "build/tsan-$mode"
+  "build/tsan-$mode"
+done
+```
+
+## CUDA equivalence
+
+### Criteria fixed before running
+
+Run the [mode suite](../native/tests/test_modes.cpp) and
+[pulse suite](../native/tests/test_pulses.cpp) on both CUDA paths.
+Supplying no argument still exercises the serial reference. Supplying
+`cuda-baseline` or `cuda` selects a GPU path for the entire experiment.
+An unavailable device returns 77 so CTest can report a skip.
+
+Keep the mode criteria and
+pulse criteria unchanged. This includes
+three-level space, time and loss refinement, the manufactured load
+in a heterogeneous medium, two propagation directions, 4,000 intervals
+of free evolution, the damped energy budget, transmitted and reflected
+arrival times, pressure polarity and sponge attenuation. These compare
+to analytical or independently evaluated discrete predictions.
+
+The [CUDA suite](../native/tests/test_cuda.cpp) also tests the highest
+Dirichlet sine mode on 65 × 65 unit-spaced nodes at 99.9% of each
+order's CFL limit. The sine product with mode indices (63, 63)
+has eigenvalue $\lambda=8q(1+\alpha q)$, where
+$q=\sin^2(63\pi/128)$ and $\alpha=0$ or $1/3$.
+With unit speed, use the fully discrete pressure factor
+$\cos(n\theta)$ with $\cos\theta=1-k^2\lambda/2$.
+Through interval 400, require maximum absolute pressure error below
+$10^{-10}$ in double precision or 0.005 in single precision. The
+double limit follows the serial stability test. In single precision
+the phase is sensitive to rounding near the repeated root. The scale
+$8\times400\epsilon/|\sin\theta|$ is about 0.004. A speed making
+the CFL number 101% of the limit must be rejected before stepping.
+
+For complete shots use the [CPU regression budgets](verification.md)
+on each of the receiver traces, final field and snapshot stack separately.
+Given $B=4\max(16,n_t-2)\epsilon$, require relative Euclidean error at
+most $B$ and maximum absolute discrepancy at most $2B$ times the
+reference peak. A zero array must remain zero. Compare each CUDA
+variant against serial C++ and, when enabled, OpenMP. Keep the same
+budgets in the experiment allowing fused multiply-add. A fused
+operation rounds once where a separate product and sum round twice.
+These budgets allow a few rounding errors per step while exposing
+incorrect indexing and timing. Repeating the same device computation
+in one build must reproduce its arrays exactly.
+
+### Coverage
+
+The shot matrix uses two precisions, two orders and all three boundary
+conditions with unequal spacings and nonuniform speeds. This gives
+42 cases per CUDA variant and precision. OpenMP uses two workers.
+
+| Grid | Levels | Acquisition | Saved planes |
+|---|---:|---|---|
+| 5 × 5 | 3 | Simultaneous | Yes |
+| 5 × 35 | 29 | Sequential | Yes |
+| 37 × 5 | 26 | Sequential | No |
+| 31 × 33 | 46 | Simultaneous, dense | Yes |
+| 32 × 64 | 71 | Sequential | Yes |
+| 65 × 67 | 97 | Simultaneous | No |
+| 32 × 64, decimal spacing | 71 | Sequential | Yes |
+
+The dimensions span a minimal stencil, thin grids, partial blocks
+along each axis and full blocks. Sparse coordinates include duplicate
+sources and receivers, an exact upper corner, fractional points in
+the sponge and a source touching a fixed wall. The dense case places
+257 additional loads on the same four nodes and samples 263 receivers.
+On this grid, change models, reject an invalid model, reuse output
+buffers as velocity inputs and disable and restore sampling. Check the
+bytes of every requested array on replay.
+
+The near-limit test swaps the two starting planes through their borrowed
+views and moves the stepper before propagation. The unstable model and
+nonfinite load must leave the valid state intact. A finite initial field
+at the numerical range limit must cause an overflow exception during
+the update. Reset and check recovery from rest. The
+[two shot overflow controls](verification.md)
+separately exercise injection and propagation, with the only receiver
+away from the offending node. Verify a subsequent healthy shot exactly.
+
+For device debugging, `wavesleuth_test_cuda --quick` keeps the geometry,
+boundary and precision matrix, limits the shots to five time levels
+and shortens the near-CFL check to five intervals. Full CTest uses
+the original lengths. Passing `cuda-baseline` or `cuda` instead runs
+the full matrix for just that implementation.
+
+#### Experimental launch checks
+
+The `cuda-baseline` suite also exercises the benchmark launch controls.
+These comparisons are separate from the 42 cases above. On the dense
+31 × 33 grid, select a 32 × 8 shared-memory tile, a transposed mapping
+and a fused source and receiver kernel in turn. Both dimensions leave
+partial blocks. The fused kernel must make the source updates visible
+to all readers and cover 263 receivers with 128 threads. For each launch,
+compare traces, final fields and snapshots against the serial reference
+with both precisions, both orders and all three boundaries.
+
+A separate 65,537 × 5 test sets one x row per block and 32 lanes along z.
+The grid caps the block-row count at 65,535. Blocks 0 and 1 must load
+a second shared tile for rows 65,535 and 65,536. With zero exterior
+values, unit speed and spacing, set $k=1/4$ and $f=6$. The first
+source kick at node $(65\,535,2)$ has amplitude $k^2$. The receiver at
+$(65\,536,2)$ must see zero in trace row 1, then $a_1 k^4$ in row 2,
+where $a_1=1$ or $4/3$ is the nearest-neighbour coefficient.
+Only propagation can reach the receiver. Check the full trace against
+the CPU and require this sample to agree with the prediction within
+eight machine epsilons relative, allowing for the fourth-order division.
+
+### Results on the GPU
+
+Both CUDA paths in strict and FMA builds passed the analytical tests
+with the serial tolerances. Each pair below gives the measured order on successive grid or
+time refinements, using relative $L^2$ error. The finest double-precision
+spatial errors were 0.004214 and 0.00003418. Forward damping still
+limited time accuracy to first order.
+
+| Precision | Spatial order | FMA | Space | Time | Damped time |
+|---|---:|---|---|---|---|
+| FP64 | 2 | Both | 1.987, 1.997 | 1.908, 1.954 | 0.945, 0.973 |
+| FP64 | 4 | Both | 3.903, 3.975 | 1.908, 1.954 | 0.947, 0.974 |
+| FP32 | 2 | Both | 1.987, 1.997 | 1.908, 1.960 | 0.945, 0.976 |
+| FP32 | 4 | Off | 3.903, 3.977 | 1.908, 1.951 | 0.947, 0.978 |
+| FP32 | 4 | On | 3.903, 3.974 | 1.908, 1.951 | 0.947, 0.978 |
+
+“Both” means the two runs round to the same displayed rates.
+The table below gives the largest errors over the two orders. The
+near-limit and 4,000-interval columns are maximum absolute pressure
+errors against the discrete modes. Drift and loss defect are relative
+to initial energy in the free and damped runs respectively.
+
+| Precision | FMA | Near limit | 4,000 intervals | Energy drift | Loss defect |
+|---|---|---:|---:|---:|---:|
+| FP32 | Off | 1.58e−4 | 9.00e−6 | 3.54e−6 | 2.36e−7 |
+| FP32 | On | 1.58e−4 | 9.21e−6 | 3.57e−6 | 3.68e−7 |
+| FP64 | Off | 1.60e−13 | 1.46e−13 | 3.11e−15 | 1.33e−15 |
+| FP64 | On | 1.61e−13 | 1.45e−13 | 3.00e−15 | 1.33e−15 |
+
+Across both builds and directions, measured phase speeds differed from
+the discrete symbol by at most 1.59e−8 in FP32 and 4.87e−14 in FP64.
+The FP64 pulse checks gave a maximum arrival discrepancy of 0.0671
+steps and a maximum relative waveform error of 0.00890. The measured
+interface reflection and transmission factors were 0.20108 and 1.19995.
+Both wall echoes reversed sign. At normal incidence the sponge returned
+16.84% of the undamped late norm. Extending the layer changed the late
+signal by 1.94% of that same norm, consistent with the
+serial experiment.
+
+#### Rounding in complete shots
+
+For each CUDA path with `--fmad=false`, all 42 configurations per precision matched the
+serial and OpenMP arrays with zero numerical discrepancy. Replays
+were byte-identical in each build. With `--fmad=true`, the two CPU
+comparisons gave the same maxima below. Each column takes its own
+maximum over the 42 cases. The peak ratio uses the largest absolute
+reference value within that case.
+
+| Precision | Output | Relative $L^2$ | Peak ratio | Maximum absolute error |
+|---|---|---:|---:|---:|
+| FP32 | Traces | 3.56e−7 | 2.58e−7 | 1.86e−9 |
+| FP32 | Final field | 7.98e−7 | 8.55e−7 | 5.09e−11 |
+| FP32 | Snapshots | 5.62e−7 | 3.85e−7 | 5.82e−11 |
+| FP64 | Traces | 6.27e−16 | 6.61e−16 | 3.47e−18 |
+| FP64 | Final field | 2.71e−15 | 2.31e−15 | 1.12e−19 |
+| FP64 | Snapshots | 1.07e−15 | 9.87e−16 | 1.49e−19 |
+
+The first six grids used $h_x=1/32$, $h_z=3/64$ and $k=1/128$.
+Enabling contraction initially changed the traces but gave at most
+7.49e−31 relative $L^2$ change in the FP32 final fields and zero
+in FP64. Multiplication by $1/h_x^2$ or $k^2$ scales the binary
+exponent exactly while the result remains normal. This can hide the
+rounding effect of fusing a product with a sum. To investigate, repeat
+the 32 × 64 case with $h_x=0.031$, $h_z=0.047$ and $k=0.008$,
+keeping node counts, velocity, fractional positions and acceptance
+limits fixed. The six extra cases produced every maximum relative
+error in the table. Each comparison uses identical physical inputs on
+CPU and GPU. The experiment shows sensitivity to coefficient choice.
+Several instructions can contribute to the differences.
+
+The experimental tiled, transposed and fused launches and the tall-grid
+case also passed against the serial reference in both builds. All four
+controls gave zero discrepancy with contraction off. The guarded
+build repeated these checks with poisoned allocations.
+
+### Device memory checks
+
+Run `bash tools/cuda_diagnostics.sh -DCMAKE_CUDA_ARCHITECTURES=89`
+with the toolkit options in [build.md](build.md), then
+`build/diagnostic/native/wavesleuth_test_cuda` for the long cases.
+Guards add synchronisation, 8 KiB per allocation and copies. Keep them
+disabled for timing.
+
+The script builds Release with OpenMP and CUDA FMA contraction disabled,
+runs `--quick`, then tests three deliberate faults in separate processes.
+It requires both the expected status and message for each fault.
+
+Both lengths passed for `cuda-baseline` and `cuda` in FP32 and FP64.
+Each combination covered 42 forward cases against serial C++ as well
+as near-CFL, overflow and recovery tests. No guard changed and no
+unexpected nonfinite value reached the checked fields or traces.
+
+| Injected fault | Observed result |
+| --- | --- |
+| Device store one byte before the payload | Prefix overwritten, exit 86 |
+| Device store one byte after the payload | Suffix overwritten, exit 86 |
+| Skip floating-point buffer clears | Nonfinite CUDA wavefield or acquisition on the first 5 × 5 case, exit 1 |
+
+[The guard code](../native/src/cuda_guards.cuh) fills fresh payloads
+with `0xff` bytes, a NaN for both floating formats. It checks every byte
+of the 4096-byte prefix (`0xa5`) and suffix (`0x5a`) before freeing each
+allocation. The two deliberate stores stay within those padded allocations.
+Only a guarded build reads `WAVESLEUTH_CUDA_TEST_FAULT`.
+
+The checks can miss reads outside a buffer, writes beyond the padding,
+in-buffer indexing errors and overwritten bytes restored before teardown.
+Poison detects missing initialisation only when it affects a checked
+result. Reused storage may contain finite values. Additional synchronisation
+can hide ordering errors. Race, barrier and shared-memory errors still
+require separate investigation.
+
+The four Compute Sanitizer tools (`memcheck`, `initcheck`, `racecheck`
+and `synccheck`) all failed to initialise the WDDM debugger when run
+on `wavesleuth_test_cuda --quick`. The test process can still print
+successful comparisons in this case. None counts as a clean sanitizer
+run. To repeat on a supported host with the tools on `PATH`, use
+
+```bash
+set -e
+for tool in memcheck initcheck racecheck synccheck; do
+    compute-sanitizer --tool "$tool" --error-exitcode 1 \
+        build/cuda/native/wavesleuth_test_cuda --quick
+done
+```

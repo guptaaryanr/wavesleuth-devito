@@ -1,9 +1,4 @@
-"""Coarse block-mask worlds and greedy mask inversion for WaveSleuth-Devito.
-
-v0.8 is the first step from parametric objects toward image-like reconstruction.
-The implementation is intentionally small: divide the domain into a coarse grid,
-try adding cells, and verify each candidate with the Devito forward model.
-"""
+"""Greedy occupancy search on a coarse grid of constant-velocity cells."""
 
 from __future__ import annotations
 
@@ -14,14 +9,28 @@ from typing import Any, Iterable
 import numpy as np
 
 from .backends import DEFAULT_BACKEND
+from .blind import hidden_answer_score, is_blind_public_world
 from .exceptions import ValidationError
 from .geometry import coordinate_mesh, grid_extent, grid_shape
-from .io import backend_from_run, ensure_parent, load_json, load_run_npz, observed_traces, save_json, world_from_run
-from .metadata import ARTIFACT_SCHEMA_VERSION
+from .io import (
+    backend_from_run,
+    ensure_parent,
+    load_json,
+    load_run_npz,
+    observed_traces,
+    save_json,
+    world_from_run,
+)
 from .metadata import base_metadata
 from .scoring import iou_score, trace_mismatch
 from .simulation import ForwardTraceEngine
-from .world import anomaly_kind, anomaly_mask_from_world, background_velocity_model_from_world, validate_world, velocity_model_from_world
+from .world import (
+    anomaly_kind,
+    anomaly_mask_from_world,
+    background_velocity_model_from_world,
+    validate_world,
+    velocity_model_from_world,
+)
 
 
 def active_cell_tuples(cells: Iterable[dict[str, Any]]) -> list[tuple[int, int]]:
@@ -40,11 +49,6 @@ def json_cells(cells: Iterable[dict[str, Any] | tuple[int, int]]) -> list[dict[s
             i, j = cell
             cleaned.add((int(i), int(j)))
     return [{"i": int(i), "j": int(j)} for i, j in sorted(cleaned)]
-
-
-def default_mask_block_cells() -> list[dict[str, int]]:
-    """Return the deterministic hidden block mask."""
-    return json_cells([(2, 2), (3, 2), (3, 3), (4, 3), (2, 4)])
 
 
 def cell_bounds(world: dict[str, Any], i: int, j: int, *, cell_grid_size: int | None = None) -> tuple[float, float, float, float]:
@@ -198,31 +202,6 @@ def score_mask_blocks_reconstruction(true_world: dict[str, Any], reconstruction:
     return result
 
 
-def _compare_traces(
-    observed: np.ndarray,
-    simulated: np.ndarray,
-    *,
-    baseline: np.ndarray | None,
-    mismatch_mode: str,
-    metric: str,
-    time: np.ndarray,
-    time_min: float | None,
-    time_max: float | None,
-    normalize_traces: bool,
-) -> float:
-    if mismatch_mode == "differential":
-        if baseline is None:
-            raise ValidationError("Differential cell-search requires baseline traces.")
-        obs = observed - baseline
-        sim = simulated - baseline
-    elif mismatch_mode == "raw":
-        obs = observed
-        sim = simulated
-    else:
-        raise ValidationError("mismatch_mode must be raw or differential.")
-    return trace_mismatch(obs, sim, metric=metric, time=time, time_min=time_min, time_max=time_max, normalize_traces=normalize_traces)
-
-
 def _candidate_record(
     world: dict[str, Any],
     cells: Iterable[dict[str, Any] | tuple[int, int]],
@@ -287,24 +266,20 @@ def greedy_cell_search_mask_blocks(
         raise ValidationError("anomaly_velocity must be positive.")
 
     engine = ForwardTraceEngine(world, shot_mode=mode, save_wavefield=False, quiet=quiet, backend=backend)
-    background_model = background_velocity_model_from_world(world).astype(np.float32)
-    baseline = engine.run(background_model).receiver_traces.astype(np.float32) if mismatch_mode == "differential" else None
+    if mismatch_mode not in ("raw", "differential"):
+        raise ValidationError("mismatch_mode must be raw or differential.")
+    baseline = None
+    if mismatch_mode == "differential":
+        baseline = engine.run(background_velocity_model_from_world(world)).receiver_traces
+        if baseline.shape != observed.shape:
+            raise ValidationError("Background and observation trace shapes differ.")
+        observed = observed - baseline
 
     selected: list[dict[str, int]] = []
     candidates: list[dict[str, Any]] = []
     accepted_steps: list[dict[str, Any]] = []
     first_step_map = np.full((n, n), np.nan, dtype=float)
-    current_mismatch = _compare_traces(
-        observed,
-        baseline if baseline is not None else background_model[0:observed.shape[-2] if observed.ndim > 1 else 1],
-        baseline=baseline,
-        mismatch_mode=mismatch_mode,
-        metric=metric,
-        time=time,
-        time_min=time_min,
-        time_max=time_max,
-        normalize_traces=normalize_traces,
-    ) if baseline is not None else float("inf")
+    current_mismatch = float("inf")
     forward_runs = 1 if baseline is not None else 0
 
     for step in range(1, max_active_cells + 1):
@@ -316,13 +291,11 @@ def greedy_cell_search_mask_blocks(
                 continue
             trial_cells = selected + [{"i": key[0], "j": key[1]}]
             vm = velocity_model_from_mask_blocks_candidate(world, active_cells=trial_cells, anomaly_velocity=velocity, cell_grid_size=n)
-            simulated = engine.run(vm).receiver_traces.astype(np.float32)
+            simulated = engine.run(vm).receiver_traces
             forward_runs += 1
-            mismatch = _compare_traces(
+            mismatch = trace_mismatch(
                 observed,
-                simulated,
-                baseline=baseline,
-                mismatch_mode=mismatch_mode,
+                simulated - baseline if baseline is not None else simulated,
                 metric=metric,
                 time=time,
                 time_min=time_min,
@@ -361,7 +334,6 @@ def greedy_cell_search_mask_blocks(
         **base_metadata(),
         "backend": getattr(engine, "backend", "unknown"),
         "observation_backend": backend_from_run(run),
-        "schema_version": ARTIFACT_SCHEMA_VERSION,
         "method": "cell-search",
         "target_kind": "mask-blocks",
         "world_name": world.get("name", "unknown"),
@@ -389,14 +361,15 @@ def greedy_cell_search_mask_blocks(
         "best_candidate": best_candidate,
         "best_mismatch": float(best_candidate["mismatch"]),
         "notes": [
-            "cell-search is a greedy coarse-mask baseline, not full tomography.",
+            "Cell search greedily adds cells to a coarse mask.",
             "The reconstruction is blocky because the candidate space is a small occupancy grid.",
         ],
     }
-    try:
+    if is_blind_public_world(world):
+        reconstruction["answer_hidden"] = True
+        score = hidden_answer_score()
+    else:
         score = score_mask_blocks_reconstruction(world, reconstruction)
-    except Exception as exc:
-        score = {"supported": False, "message": f"Could not score mask-block reconstruction: {exc}"}
     reconstruction["score"] = score
     reconstruction["physical_score"] = score
     if out_path is not None:
@@ -410,8 +383,9 @@ def visualize_mask_blocks_reconstruction(reconstruction_or_path: dict[str, Any] 
     world = reconstruction.get("world")
     if not isinstance(world, dict):
         raise ValidationError("Cell reconstruction does not contain embedded world metadata.")
-    true_velocity = velocity_model_from_world(world)
-    true_mask = anomaly_mask_from_world(world)
+    hidden = reconstruction.get("answer_hidden", False) or is_blind_public_world(world)
+    true_velocity = background_velocity_model_from_world(world) if hidden else velocity_model_from_world(world)
+    true_mask = None if hidden else anomaly_mask_from_world(world)
     pred_mask = predicted_mask_from_reconstruction(world, reconstruction)
     extent = [0.0, float(world["grid"]["extent_x"]), 0.0, float(world["grid"]["extent_z"])]
 
@@ -424,11 +398,11 @@ def visualize_mask_blocks_reconstruction(reconstruction_or_path: dict[str, Any] 
     ax0, ax1 = axes
     im0 = ax0.imshow(true_velocity.T, origin="lower", extent=extent, aspect="equal")
     fig.colorbar(im0, ax=ax0, label="velocity")
-    if np.any(true_mask):
+    if true_mask is not None and np.any(true_mask):
         ax0.contour(true_mask.T.astype(float), levels=[0.5], origin="lower", extent=extent, linewidths=2.0)
     if np.any(pred_mask):
         ax0.contour(pred_mask.T.astype(float), levels=[0.5], origin="lower", extent=extent, linewidths=2.0, linestyles="--")
-    ax0.set_title("True mask and reconstructed block mask")
+    ax0.set_title("Reconstructed block mask" if hidden else "True mask and reconstructed block mask")
     ax0.set_xlabel("x")
     ax0.set_ylabel("z")
 

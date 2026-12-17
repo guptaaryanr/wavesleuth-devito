@@ -7,9 +7,15 @@ from typing import Any
 
 import numpy as np
 
+from .blind import hidden_answer_score, is_blind_public_world
 from .exceptions import UnsupportedWorldError, ValidationError
 from .geometry import grid_extent, grid_shape
-from .world import anomaly_kind, anomaly_mask_from_world, circle_parameters, ellipse_parameters
+from .world import (
+    anomaly_kind,
+    anomaly_mask_from_world,
+    circle_parameters,
+    ellipse_parameters,
+)
 
 
 def center_error(true_center: tuple[float, float], predicted_center: tuple[float, float]) -> float:
@@ -41,16 +47,6 @@ def scalar_error(true_value: float, predicted_value: float) -> float:
 def relative_scalar_error(true_value: float, predicted_value: float, *, eps: float = 1.0e-12) -> float:
     """Absolute scalar error normalized by the magnitude of the true value."""
     return scalar_error(true_value, predicted_value) / max(abs(float(true_value)), float(eps))
-
-
-def velocity_error(true_velocity: float, predicted_velocity: float) -> float:
-    """Absolute anomaly-velocity error."""
-    return scalar_error(true_velocity, predicted_velocity)
-
-
-def relative_velocity_error(true_velocity: float, predicted_velocity: float) -> float:
-    """Anomaly-velocity error normalized by the true anomaly velocity."""
-    return relative_scalar_error(true_velocity, predicted_velocity)
 
 
 def iou_score(true_mask: np.ndarray, predicted_mask: np.ndarray) -> float:
@@ -194,26 +190,50 @@ def _angle_error_degrees(true_angle: float, predicted_angle: float) -> float:
     return abs(float(diff))
 
 
+def _velocity_fields(true: float, predicted: float) -> dict[str, float]:
+    error = scalar_error(true, predicted)
+    relative = relative_scalar_error(true, predicted)
+    return {
+        "true_anomaly_velocity": true,
+        "predicted_anomaly_velocity": predicted,
+        "velocity_error": error,
+        "relative_velocity_error": relative,
+        "anomaly_velocity_error": error,
+        "relative_anomaly_velocity_error": relative,
+    }
+
+
+def score_summary(reconstruction: dict[str, Any]) -> dict[str, Any]:
+    """Return score diagnostics, deriving missing velocity errors when possible."""
+    raw = reconstruction.get("physical_score", reconstruction.get("score", {}))
+    score: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if score.get("velocity_error") is not None and score.get("relative_velocity_error") is not None:
+        return score
+    true = reconstruction.get("true_center", {})
+    best = reconstruction.get("best_candidate", {})
+    if not isinstance(true, dict) or not isinstance(best, dict):
+        return score
+    try:
+        true_velocity = float(true["anomaly_velocity"] if "anomaly_velocity" in true else true["velocity"])
+        predicted_velocity = float(best["anomaly_velocity"] if "anomaly_velocity" in best else best["velocity"])
+    except (KeyError, TypeError, ValueError):
+        return score
+    return {**_velocity_fields(true_velocity, predicted_velocity), **score}
+
+
 def _add_velocity_diagnostics(true_world: dict[str, Any], result: dict[str, Any], predicted_anomaly_velocity: float | None) -> None:
     if predicted_anomaly_velocity is None or "anomaly_velocity" not in true_world.get("medium", {}):
         return
     true_velocity = float(true_world["medium"]["anomaly_velocity"])
     predicted_velocity = float(predicted_anomaly_velocity)
     background_velocity = float(true_world["medium"].get("background_velocity", 0.0))
-    vel_err = velocity_error(true_velocity, predicted_velocity)
-    rel_vel_err = relative_velocity_error(true_velocity, predicted_velocity)
     true_contrast = true_velocity - background_velocity
     predicted_contrast = predicted_velocity - background_velocity
     contrast_err = scalar_error(true_contrast, predicted_contrast)
     rel_contrast_err = relative_scalar_error(true_contrast, predicted_contrast)
     result.update(
         {
-            "true_anomaly_velocity": true_velocity,
-            "predicted_anomaly_velocity": predicted_velocity,
-            "velocity_error": vel_err,
-            "relative_velocity_error": rel_vel_err,
-            "anomaly_velocity_error": vel_err,
-            "relative_anomaly_velocity_error": rel_vel_err,
+            **_velocity_fields(true_velocity, predicted_velocity),
             "contrast_error": contrast_err,
             "relative_contrast_error": rel_contrast_err,
         }
@@ -233,7 +253,7 @@ def score_circle_reconstruction(
     if anomaly_kind(true_world) != "circle":
         return {
             "supported": False,
-            "message": "MVP scoring currently focuses on circle anomalies.",
+            "message": "Circle scoring requires a circular anomaly.",
         }
 
     params = circle_parameters(true_world)
@@ -338,6 +358,8 @@ def score_ellipse_reconstruction(
 
 def score_reconstruction(true_world: dict[str, Any], reconstruction: dict[str, Any]) -> dict[str, Any]:
     """Score a reconstruction JSON-like dictionary against a true world."""
+    if is_blind_public_world(true_world):
+        return hidden_answer_score()
     kind = anomaly_kind(true_world)
     best = reconstruction.get("best_candidate", {})
     if not best:
@@ -386,6 +408,7 @@ def score_reconstruction(true_world: dict[str, Any], reconstruction: dict[str, A
         "supported": False,
         "message": f"Scoring for {kind!r} worlds is not implemented yet. The world can be generated and simulated, but only supported target families receive dedicated reconstruction scores.",
     }
+
 
 def probability_map_from_mismatch_map(
     mismatch_map: list[list[float | None]] | np.ndarray,

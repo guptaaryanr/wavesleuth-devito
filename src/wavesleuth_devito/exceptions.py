@@ -12,7 +12,7 @@ class ValidationError(WaveSleuthError):
 
 
 class UnsupportedWorldError(WaveSleuthError):
-    """Raised when an MVP feature does not support the requested world type."""
+    """Raised when an operation does not support the requested world type."""
 
 
 class DevitoUnavailableError(WaveSleuthError):

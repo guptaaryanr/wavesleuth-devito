@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import numpy as np
 
-from wavesleuth_devito.geometry import candidate_centers, physical_to_grid_index, receiver_coordinates, source_coordinates
+from wavesleuth_devito.geometry import (
+    candidate_centers,
+    physical_to_grid_index,
+    receiver_coordinates,
+    source_coordinates,
+)
 from wavesleuth_devito.world import make_default_world
 
 

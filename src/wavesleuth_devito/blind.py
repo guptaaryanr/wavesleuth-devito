@@ -11,11 +11,9 @@ from typing import Any
 import numpy as np
 
 from .exceptions import ValidationError
-from .io import array_string, ensure_parent
+from .io import ensure_parent
 from .metadata import ARTIFACT_SCHEMA_VERSION
 from .world import background_velocity_model_from_world, validate_world
-
-PUBLIC_SCHEMA_VERSION = ARTIFACT_SCHEMA_VERSION
 
 
 def canonical_json(data: dict[str, Any]) -> str:
@@ -42,11 +40,6 @@ def challenge_secret_canonical_digest(secret_world: dict[str, Any]) -> str:
     """
     validate_world(secret_world)
     return hashlib.sha256(canonical_json(secret_world).encode("utf-8")).hexdigest()
-
-
-def challenge_secret_digest(secret_world: dict[str, Any]) -> str:
-    """Backward-compatible alias for the canonical secret-world digest."""
-    return challenge_secret_canonical_digest(secret_world)
 
 
 def secret_world_hashes(secret_world: dict[str, Any], file_path: str | Path | None = None) -> dict[str, str | None]:
@@ -80,13 +73,20 @@ def is_blind_public_world(world: dict[str, Any]) -> bool:
     return isinstance(marker, dict) and bool(marker.get("blind_public_metadata", False))
 
 
+def hidden_answer_score() -> dict[str, Any]:
+    """A public placeholder cannot serve as ground truth."""
+    return {
+        "supported": False,
+        "answer_hidden": True,
+        "message": "Blind public metadata hides the answer. Score with the secret world or score-challenge.",
+    }
+
+
 def public_world_from_secret(secret_world: dict[str, Any], *, challenge: str | None = None) -> dict[str, Any]:
     """Return valid public world metadata that hides the true anomaly location.
 
-    The current baseline inversions still need target family and known-shape
-    hints such as circle radius or ellipse axes. blind mode hides the answer-bearing
-    location and model arrays; fully secret shape/contrast challenges are left
-    for later releases.
+    Known-shape searches use public radius or axis lengths. The observed
+    traces remain available while the location and model arrays are hidden.
     """
     validate_world(secret_world)
     public = copy.deepcopy(secret_world)
@@ -96,7 +96,7 @@ def public_world_from_secret(secret_world: dict[str, Any], *, challenge: str | N
     public["name"] = f"{secret_world.get('name', challenge or 'challenge')}_public"
     public["blind"] = True
     public["answer_hidden"] = True
-    public["blind_schema_version"] = PUBLIC_SCHEMA_VERSION
+    public["blind_schema_version"] = ARTIFACT_SCHEMA_VERSION
     anomaly = public.get("medium", {}).get("anomaly", {})
     kind = str(anomaly.get("kind"))
 
@@ -123,7 +123,7 @@ def public_world_from_secret(secret_world: dict[str, Any], *, challenge: str | N
         raise ValidationError(f"Cannot build blind public metadata for anomaly kind {kind!r}.")
 
     public["blind_public_metadata"] = {
-        "schema_version": PUBLIC_SCHEMA_VERSION,
+        "schema_version": ARTIFACT_SCHEMA_VERSION,
         "blind": True,
         "answer_hidden": True,
         "challenge": challenge,
@@ -142,7 +142,7 @@ def public_world_from_secret(secret_world: dict[str, Any], *, challenge: str | N
             "known-shape hints used by the baseline solver",
         ],
         "notes": [
-            "This public world is a metadata carrier for blind inversion; its anomaly center is a placeholder, not the answer.",
+            "Public target locations are placeholders for blind inversion.",
             "Use a secret answer world or score-challenge for final scoring.",
         ],
     }
@@ -168,21 +168,6 @@ def blind_observed_run(secret_run_path: str | Path, public_run_path: str | Path,
     payload["final_wavefield"] = np.empty((0,), dtype=np.float32)
     payload["snapshots"] = np.empty((0,), dtype=np.float32)
     payload["blind_public_run"] = np.asarray("true")
-    payload["blind_schema_version"] = np.asarray(PUBLIC_SCHEMA_VERSION)
+    payload["blind_schema_version"] = np.asarray(ARTIFACT_SCHEMA_VERSION)
     np.savez_compressed(out, **payload)
     return out
-
-
-def run_is_blind_public(run: dict[str, np.ndarray]) -> bool:
-    """Return True if a loaded run is marked as a blind public observation."""
-    raw = run.get("blind_public_run")
-    if raw is not None and array_string(raw).lower() == "true":
-        return True
-    raw_world = run.get("world_json")
-    if raw_world is None:
-        return False
-    try:
-        world = json.loads(array_string(raw_world))
-    except Exception:
-        return False
-    return is_blind_public_world(world)

@@ -1,4 +1,4 @@
-"""Compare the v1 CPU solver with a small independent float64 discrete model."""
+"""Compare Devito with a small independent float64 discrete model."""
 
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ def check(label, world):
 
 
 def probe_limits():
-    """Report two v1 failure modes separately from the numerical equivalence checks."""
+    """Report two reference limitations separately from the numerical equivalence checks."""
     world = make_default_world()
     world["grid"].update(nx=17, nz=17)
     world["simulation"].update(nt=80, dt=0.005)
