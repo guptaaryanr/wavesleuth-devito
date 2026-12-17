@@ -287,6 +287,9 @@ std::size_t ForwardSolver<Real>::gathers() const {
 template<class Real>
 void ForwardSolver<Real>::run(std::span<const Real> velocity, ForwardResult<Real>& result,
                               bool sample_receivers) {
+    if (sources_.empty() || receivers_.empty() || wavelet_.empty() ||
+        ((execution_ == Execution::cuda || execution_ == Execution::cuda_baseline) && !stepper_.device_))
+        throw std::logic_error("Cannot run a moved-from forward solver");
     const auto nt = config_.nt;
     const auto nr = sample_receivers ? receivers_.size() : 0;
     const auto size = config_.scheme.grid.shape.size();

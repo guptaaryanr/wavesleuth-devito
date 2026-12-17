@@ -166,6 +166,9 @@ void reuse(ForwardSolver<T>& solver, const std::vector<T>& model, const ForwardR
     result.traces = model;
     solver.run(result.traces, result);
     identical(first, result);
+    auto moved = std::move(solver);
+    expect<std::logic_error>([&] { solver.run(model, result); });
+    solver = std::move(moved);
     result.final_wavefield = model;
     solver.run(result.final_wavefield, result, false);
     check(result.traces.empty(), "Traces left over after disabling sampling");
