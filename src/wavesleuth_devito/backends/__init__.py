@@ -11,7 +11,7 @@ from ..exceptions import ValidationError, WaveSleuthError
 from .contract import ForwardBackend, ForwardConfig, ForwardOutput
 from .devito import DevitoBackend
 from .native import (
-    CudaBackend, CudaBaselineBackend, NativeBackend, OpenMPBackend, OptimizedBackend,
+    CIRCLE_STRATEGIES, CudaBackend, CudaBaselineBackend, NativeBackend, OpenMPBackend, OptimizedBackend,
     native_module, require_native_forward,
 )
 
@@ -53,18 +53,23 @@ def backend_capabilities() -> dict[str, dict]:
         )
     }
     compiled = ()
+    circles = False
     device = {"available": False, "description": "CUDA extension missing or built without CUDA"}
     if capabilities["native"]["module_found"]:
         try:
             module = native_module()
             if hasattr(module, "Forward32"):
                 compiled = getattr(module, "forward_backends", ("native",))
+                circles = hasattr(module.Forward32, "circles")
                 if "cuda" in compiled:
                     device = module.cuda_status()
         except WaveSleuthError as exc:
             device["description"] = str(exc)
     for name in ("native", "optimized", "openmp", "cuda-baseline", "cuda"):
         capabilities[name]["forward_compiled"] = name in compiled
+        if circles and name in compiled and name in CIRCLE_STRATEGIES.values():
+            capabilities[name]["operations"].append("circle_grid")
+            capabilities[name]["workloads"] = [s for s, backend in CIRCLE_STRATEGIES.items() if backend == name]
     for name in ("cuda-baseline", "cuda"):
         capabilities[name].update(device)
     return capabilities

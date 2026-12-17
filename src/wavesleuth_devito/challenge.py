@@ -12,6 +12,7 @@ from .backends import DEFAULT_BACKEND, require_forward_backend
 from .blind import blind_observed_run, challenge_secret_digest, public_world_from_secret, secret_world_hashes
 from .exceptions import ValidationError
 from .inversion import grid_search_circle, grid_search_ellipse
+from .workload import check_workload
 from .cellmask import greedy_cell_search_mask_blocks, visualize_mask_blocks_reconstruction
 from .io import load_json, save_json, save_world
 from .metadata import ARTIFACT_SCHEMA_VERSION
@@ -509,9 +510,19 @@ def run_challenge(
     clean: bool = True,
     blind: bool = False,
     backend: str = DEFAULT_BACKEND,
+    workload: str | None = None,
+    batch_size: int = 25,
+    memory_mib: int = 256,
+    threads: int = 4,
 ) -> dict[str, Any]:
     """Run a named challenge and write a summary JSON."""
     require_forward_backend(backend)
+    world, settings = make_challenge_world(challenge)
+    check_workload(backend, workload, batch_size, memory_mib, threads)
+    if workload is not None:
+        if settings["method"] != "circle-grid-search":
+            raise ValidationError("Population workloads support circle grid searches only.")
+        settings.update(workload=workload, batch_size=batch_size, memory_mib=memory_mib, threads=threads)
     root = Path(out_dir)
     cleaned_paths: list[str] = clean_challenge_output(root) if clean else []
     worlds = root / "worlds"
@@ -524,7 +535,6 @@ def run_challenge(
     for directory in directories:
         directory.mkdir(parents=True, exist_ok=True)
 
-    world, settings = make_challenge_world(challenge)
     meta = CHALLENGE_METADATA[challenge]
     if candidate_grid_size is not None:
         settings["candidate_grid_size"] = int(candidate_grid_size)
@@ -592,6 +602,10 @@ def run_challenge(
             run_path,
             out_path=recon_path,
             backend=backend,
+            workload=workload,
+            batch_size=batch_size,
+            memory_mib=memory_mib,
+            threads=threads,
             candidate_grid_size=int(settings["candidate_grid_size"]),
             refine_levels=int(settings["refine_levels"]),
             mismatch_mode=str(settings["mismatch_mode"]),

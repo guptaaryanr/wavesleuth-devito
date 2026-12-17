@@ -1,4 +1,5 @@
 #include <wavesleuth/acoustic.hpp>
+#include <wavesleuth/batch.hpp>
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -103,10 +104,134 @@ struct BoundSolver {
     }
 };
 
+Strategy strategy(const std::string& name) {
+    if (name == "serial") return Strategy::serial;
+    if (name == "candidates") return Strategy::candidates;
+    if (name == "shots") return Strategy::shots;
+    if (name == "spatial") return Strategy::spatial;
+    if (name == "hybrid") return Strategy::hybrid;
+    if (name == "batched") return Strategy::batched;
+    throw py::value_error("Invalid workload strategy");
+}
+
+Metric objective(const std::string& name) {
+    if (name == "l2") return Metric::l2;
+    if (name == "correlation") return Metric::correlation;
+    throw py::value_error("Invalid objective metric");
+}
+
+py::dict statistics(const BatchStats& s) {
+    using namespace py::literals;
+    return py::dict("requested"_a=s.requested, "evaluated"_a=s.evaluated, "unique"_a=s.unique,
+                    "cache_hits"_a=s.cache_hits, "simulations"_a=s.simulations, "batches"_a=s.batches,
+                    "capacity"_a=s.capacity, "workspace_bytes"_a=s.workspace_bytes, "workers"_a=s.workers,
+                    "setup_h2d"_a=s.setup_h2d, "h2d"_a=s.h2d, "d2h"_a=s.d2h,
+                    "model_ms"_a=s.model_ms, "propagation_ms"_a=s.propagation_ms,
+                    "objective_ms"_a=s.objective_ms, "transfer_ms"_a=s.transfer_ms);
+}
+
+template<class T>
+std::span<const T> trace_view(const py::array& a, const ForwardSolver<T>& solver) {
+    if (!a.dtype().equal(py::dtype::of<T>())) throw py::type_error("Trace dtype must match solver");
+    if (a.ndim() != 3 || std::size_t(a.shape(0)) != solver.gathers() ||
+        std::size_t(a.shape(1)) != solver.config().nt ||
+        std::size_t(a.shape(2)) != solver.config().acquisition.receivers.size() ||
+        !(a.flags() & py::array::c_style) || reinterpret_cast<std::uintptr_t>(a.data()) % alignof(T))
+        throw py::value_error("Expected aligned C-order (gather,time,receiver) traces");
+    return {static_cast<const T*>(a.data()), std::size_t(a.size())};
+}
+
+template<class T>
+struct BoundBatch {
+    CircleBatch<T> batch;
+    std::mutex mutex;
+    py::ssize_t ng, nt, nr;
+
+    BoundBatch(const ForwardSolver<T>& solver, std::span<const T> obs, std::span<const T> bg,
+               T speed, SearchOptions options)
+        : batch(solver, obs, bg, speed, options), ng(solver.gathers()), nt(solver.config().nt),
+          nr(solver.config().acquisition.receivers.size()) {}
+
+    template<class Run>
+    py::dict submit(Run run) {
+        Population<T> r;
+        {
+            py::gil_scoped_release release;
+            std::lock_guard lock(mutex);
+            r = run();
+        }
+        py::dict result;
+        const auto n = static_cast<py::ssize_t>(r.stats.evaluated);
+        result["l2"] = take(std::move(r.l2), {n});
+        result["correlation"] = take(std::move(r.correlation), {n});
+        result["penalties"] = take(std::move(r.penalties), {n});
+        result["mismatch"] = take(std::move(r.mismatch), {n});
+        result["ranking"] = take(std::move(r.ranking), {n});
+        const auto selected = static_cast<py::ssize_t>(r.traces.size()) / ng / nt / nr;
+        result["traces"] = take(std::move(r.traces), {selected, ng, nt, nr});
+        result["stats"] = statistics(r.stats);
+        return result;
+    }
+};
+
+template<class T>
+void bind_batch(py::module_& module, py::class_<BoundSolver<T>>& forward) {
+    using Batch = BoundBatch<T>;
+    using Axis = std::vector<double>;
+    py::class_<Batch>(module, sizeof(T) == 4 ? "CircleBatch32" : "CircleBatch64")
+        .def("evaluate", [](Batch& self, const py::array& a, const std::string& name,
+                            const std::vector<std::size_t>& extract) {
+            if (!a.dtype().equal(py::dtype::of<double>())) throw py::type_error("Expected float64 parameters");
+            if (a.ndim() != 2 || a.shape(1) != 4 || !(a.flags() & py::array::c_style) ||
+                reinterpret_cast<std::uintptr_t>(a.data()) % alignof(double))
+                throw py::value_error("Expected C-order (n,4) parameters");
+            const auto count = std::size_t(a.shape(0));
+            const auto* p = static_cast<const double*>(a.data());
+            const auto metric = objective(name);
+            return self.submit([&] {
+                std::vector<Circle> circles(count);
+                for (std::size_t i = 0; i < count; ++i)
+                    circles[i] = {p[4*i], p[4*i+1], p[4*i+2], p[4*i+3]};
+                return self.batch.evaluate(circles, metric, extract);
+            });
+        }, py::arg("candidates").noconvert(), py::arg("metric")="l2",
+           py::arg("extract")=std::vector<std::size_t>{})
+        .def("grid", [](Batch& self, const Axis& xs, const Axis& zs, const Axis& radii,
+                        const Axis& speeds, const std::string& name) {
+            const auto metric = objective(name);
+            return self.submit([&] { return self.batch.grid(xs, zs, radii, speeds, metric); });
+        }, py::arg("xs"), py::arg("zs"), py::arg("radii"), py::arg("velocities"), py::arg("metric")="l2");
+
+    forward.def("circles", [](BoundSolver<T>& self, const py::array& observed, py::object background,
+                              T speed, const std::string& method, std::size_t size,
+                              std::size_t memory, int threads, std::size_t begin, std::size_t end,
+                              bool normalize, std::size_t limit, double radius, double velocity,
+                              double rw, double vw) {
+        const auto obs = trace_view(observed, self.solver);
+        std::span<const T> bg;
+        if (!background.is_none()) {
+            if (!py::isinstance<py::array>(background)) throw py::type_error("Expected a NumPy background");
+            bg = trace_view(py::reinterpret_borrow<py::array>(background), self.solver);
+        }
+        SearchOptions opts{strategy(method), size, memory, threads, begin, end, normalize,
+                           limit, radius, velocity, rw, vw};
+        py::gil_scoped_release release;
+        std::lock_guard lock(self.workspace);
+        return std::make_unique<Batch>(self.solver, obs, bg, speed, opts);
+    }, py::arg("observed").noconvert(), py::arg("background"), py::arg("background_velocity"),
+       py::kw_only(), py::arg("strategy")="serial", py::arg("batch_size")=25,
+       py::arg("memory_bytes")=256*1024*1024, py::arg("threads")=1, py::arg("begin")=0,
+       py::arg("end")=SIZE_MAX, py::arg("normalize")=false, py::arg("max_candidates")=SIZE_MAX,
+       py::arg("reference_radius")=1., py::arg("reference_velocity")=1.,
+       py::arg("radius_weight")=0., py::arg("velocity_weight")=0.);
+}
+
 template<class Real>
 void bind_solver(py::module_& module, const char* name) {
     using Binding = BoundSolver<Real>;
-    py::class_<Binding>(module, name)
+    py::class_<Binding> forward(module, name);
+    bind_batch<Real>(module, forward);
+    forward
         .def(py::init([](std::array<std::size_t, 2> shape, std::array<double, 2> extent,
                          double dt, std::size_t nt, int space_order, double frequency,
                          const Coordinates& sources, const Coordinates& receivers,

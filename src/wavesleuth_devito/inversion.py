@@ -24,6 +24,7 @@ from .metadata import base_metadata
 from .scoring import center_error, probability_map_from_mismatch_map, score_circle_reconstruction, score_ellipse_reconstruction, trace_mismatch
 from .simulation import ForwardTraceEngine
 from .uncertainty import candidate_probabilities
+from .workload import CircleWorkload, check_workload
 from .world import (
     anomaly_kind,
     background_velocity_model_from_world,
@@ -237,6 +238,10 @@ def grid_search_circle(
     max_candidates: int | None = None,
     quiet: bool = False,
     backend: str = DEFAULT_BACKEND,
+    workload: str | None = None,
+    batch_size: int = 25,
+    memory_mib: int = 256,
+    threads: int = 4,
     mismatch_mode: str = "differential",
     metric: str = "l2",
     time_min: float | None = None,
@@ -260,6 +265,7 @@ def grid_search_circle(
     designed for unknown radius/velocity cases: center first, top-K parameter
     search second, optional local center refinement third.
     """
+    check_workload(backend, workload, batch_size, memory_mib, threads)
     run = load_run_npz(run_path)
     world = world_from_run(run)
     answer_hidden = is_blind_public_world(world)
@@ -334,9 +340,19 @@ def grid_search_circle(
                 f"Background traces shape {background_traces.shape} does not match observed shape {observed.shape}. "
                 "Check shot_mode and source geometry."
             )
+    observed_target = observed
+    if workload is None and background_traces is not None:
         observed_target = observed - background_traces
-    else:
-        observed_target = observed
+    batch = None
+    if workload is not None:
+        batch = CircleWorkload(
+            engine, observed, background_traces, background_velocity, time, time_min, time_max,
+            strategy=workload, batch_size=batch_size, memory_mib=memory_mib, threads=threads,
+            normalize=normalize_traces, max_candidates=max_candidates,
+            reference_radius=reference_radius, reference_velocity=reference_velocity,
+            radius_weight=radius_prior_weight if parameter_prior == "reference" else 0.,
+            velocity_weight=velocity_prior_weight if parameter_prior == "reference" else 0.,
+        )
 
     candidate_records: list[dict[str, Any]] = []
     search_levels: list[dict[str, Any]] = []
@@ -362,42 +378,46 @@ def grid_search_circle(
         if max_candidates is not None and scored_candidates >= int(max_candidates):
             stop = True
             return None
-        key = _candidate_key(center_x, center_z, cand_radius, cand_velocity)
-        simulated_target = trace_cache.get(key)
-        if simulated_target is None:
-            candidate_world = world_with_circle_candidate(
-                world,
-                center_x=float(center_x),
-                center_z=float(center_z),
-                radius=float(cand_radius),
-                anomaly_velocity=float(cand_velocity),
+        if batch is not None:
+            data_mismatch, prior_penalty, mismatch = batch.next_score()
+            forward_candidate_runs = batch.stats["unique"]
+        else:
+            key = _candidate_key(center_x, center_z, cand_radius, cand_velocity)
+            simulated_target = trace_cache.get(key)
+            if simulated_target is None:
+                candidate_world = world_with_circle_candidate(
+                    world,
+                    center_x=float(center_x),
+                    center_z=float(center_z),
+                    radius=float(cand_radius),
+                    anomaly_velocity=float(cand_velocity),
+                )
+                velocity_model = velocity_model_from_world(candidate_world)
+                simulated = engine.run(velocity_model).receiver_traces
+                if simulated.shape != observed.shape:
+                    raise ValidationError(f"Candidate traces shape {simulated.shape} does not match observed shape {observed.shape}.")
+                simulated_target = simulated - background_traces if background_traces is not None else simulated
+                trace_cache[key] = simulated_target
+                forward_candidate_runs += 1
+            data_mismatch = trace_mismatch(
+                observed_target,
+                simulated_target,
+                metric=used_metric,
+                time=time,
+                time_min=time_min,
+                time_max=time_max,
+                normalize_traces=normalize_traces,
             )
-            velocity_model = velocity_model_from_world(candidate_world)
-            simulated = engine.run(velocity_model).receiver_traces
-            if simulated.shape != observed.shape:
-                raise ValidationError(f"Candidate traces shape {simulated.shape} does not match observed shape {observed.shape}.")
-            simulated_target = simulated - background_traces if background_traces is not None else simulated
-            trace_cache[key] = simulated_target
-            forward_candidate_runs += 1
-        data_mismatch = trace_mismatch(
-            observed_target,
-            simulated_target,
-            metric=used_metric,
-            time=time,
-            time_min=time_min,
-            time_max=time_max,
-            normalize_traces=normalize_traces,
-        )
-        prior_penalty = _parameter_penalty(
-            radius=float(cand_radius),
-            velocity=float(cand_velocity),
-            reference_radius=reference_radius,
-            reference_velocity=reference_velocity,
-            parameter_prior=parameter_prior,
-            radius_prior_weight=radius_prior_weight,
-            velocity_prior_weight=velocity_prior_weight,
-        )
-        mismatch = float(data_mismatch) + float(prior_penalty)
+            prior_penalty = _parameter_penalty(
+                radius=float(cand_radius),
+                velocity=float(cand_velocity),
+                reference_radius=reference_radius,
+                reference_velocity=reference_velocity,
+                parameter_prior=parameter_prior,
+                radius_prior_weight=radius_prior_weight,
+                velocity_prior_weight=velocity_prior_weight,
+            )
+            mismatch = float(data_mismatch) + float(prior_penalty)
         scored_candidates += 1
         record = {
             "level": int(level),
@@ -441,6 +461,9 @@ def grid_search_circle(
     ) -> list[dict[str, Any]]:
         records_by_cell: list[list[dict[str, Any] | None]] = [[None for _ in range(len(xs))] for _ in range(len(zs))]
         level_records: list[dict[str, Any]] = []
+        ranking = None
+        if batch is not None:
+            ranking = batch.submit(xs, zs, level_radii, level_velocities, level_metric)
         for iz, z in enumerate(zs):
             for ix, x in enumerate(xs):
                 center_best: dict[str, Any] | None = None
@@ -484,6 +507,8 @@ def grid_search_circle(
                 notes=notes,
             )
         )
+        if ranking is not None and len(ranking):
+            search_levels[-1]["best_candidate"] = level_records[int(ranking[0])]
         return level_records
 
     if used_strategy == "joint":
@@ -517,7 +542,7 @@ def grid_search_circle(
                 notes=["Joint center/radius/velocity search retained as a diagnostic baseline."],
             )
             if level_records:
-                previous_best = select_best_candidate(level_records)
+                previous_best = search_levels[-1]["best_candidate"]
                 previous_dx = dx
                 previous_dz = dz
             if stop:
@@ -581,6 +606,8 @@ def grid_search_circle(
             for rank, center in enumerate(top_centers, start=1):
                 records_by_cell = [[None]]
                 local_records: list[dict[str, Any]] = []
+                if batch is not None:
+                    batch.submit([center["center_x"]], [center["center_z"]], radii, velocities, metric)
                 for cand_radius in radii:
                     for cand_velocity in velocities:
                         record = evaluate_candidate(
@@ -745,6 +772,8 @@ def grid_search_circle(
             "The optional sponge boundary is a simple damping layer, not a production PML.",
         ],
     }
+    if batch is not None:
+        reconstruction["workload"] = batch.stats
     if out_path is not None:
         save_json(reconstruction, out_path)
     return reconstruction

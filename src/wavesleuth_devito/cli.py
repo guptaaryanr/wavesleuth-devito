@@ -21,6 +21,7 @@ from .exceptions import DevitoUnavailableError, WaveSleuthError
 from .examples import run_demo
 from .experiments import compare_acquisitions
 from .inversion import grid_search_circle, grid_search_ellipse
+from .backends.native import CIRCLE_STRATEGIES
 from .cellmask import greedy_cell_search_mask_blocks, visualize_mask_blocks_reconstruction
 from .io import load_json, load_world, save_world
 from .metadata import PROJECT_NAME, __version__
@@ -280,6 +281,13 @@ def build_parser() -> argparse.ArgumentParser:
             "--backend", choices=tuple(FORWARD_BACKENDS), default=DEFAULT_BACKEND,
             help="Forward solver for this run (default: %(default)s).",
         )
+    for command in (p_challenge, p_invert):
+        command.add_argument("--workload", choices=tuple(CIRCLE_STRATEGIES),
+                             help="Native circle grids. Use serial with optimized, batched with cuda, "
+                                  "or candidates, shots, spatial or hybrid with openmp.")
+        command.add_argument("--batch-size", type=int, default=25, help="Maximum candidates per batch.")
+        command.add_argument("--memory-mib", type=int, default=256, help="Numerical workspace limit in MiB.")
+        command.add_argument("--threads", type=int, default=4, help="OpenMP workload team limit.")
     return parser
 
 
@@ -321,6 +329,9 @@ def cmd_simulate(args: argparse.Namespace) -> int:
 
 
 def cmd_invert(args: argparse.Namespace) -> int:
+    if args.method in {"cell-search", "ellipse-grid-search"} and (
+            args.workload is not None or (args.batch_size, args.memory_mib, args.threads) != (25, 256, 4)):
+        raise WaveSleuthError("Population workloads support circle grid searches only.")
     if args.method == "cell-search":
         reconstruction = greedy_cell_search_mask_blocks(
             args.run,
@@ -398,6 +409,10 @@ def cmd_invert(args: argparse.Namespace) -> int:
             parameter_prior=args.parameter_prior,
             radius_prior_weight=args.radius_prior_weight,
             velocity_prior_weight=args.velocity_prior_weight,
+            workload=args.workload,
+            batch_size=args.batch_size,
+            memory_mib=args.memory_mib,
+            threads=args.threads,
         )
     print(f"wrote {args.out}")
     _json_print(
@@ -483,6 +498,10 @@ def cmd_challenge(args: argparse.Namespace) -> int:
         backend=args.backend,
         clean=args.clean,
         blind=args.blind,
+        workload=args.workload,
+        batch_size=args.batch_size,
+        memory_mib=args.memory_mib,
+        threads=args.threads,
     )
     _json_print(summary)
     return 0

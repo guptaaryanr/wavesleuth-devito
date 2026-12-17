@@ -10,6 +10,11 @@ import numpy as np
 from ..exceptions import ValidationError, WaveSleuthError
 from .contract import ForwardConfig, ForwardOutput
 
+CIRCLE_STRATEGIES = {
+    "serial": "optimized", "candidates": "openmp", "shots": "openmp",
+    "spatial": "openmp", "hybrid": "openmp", "batched": "cuda",
+}
+
 
 def native_module() -> ModuleType:
     try:
@@ -53,6 +58,10 @@ class NativeBackend:
             raise ValidationError(f"Invalid native configuration. {exc}") from exc
         except RuntimeError as exc:
             raise WaveSleuthError(f"Cannot initialise {self.name}. {exc}") from exc
+
+    def circle_session(self, observed, background, speed, **options):
+        """Create a persistent population on this backend's acquisition geometry."""
+        return self.solver.circles(observed, background, speed, **options)
 
     def propagate(self, velocity: np.ndarray) -> ForwardOutput:
         try:
