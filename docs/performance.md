@@ -510,3 +510,190 @@ mkdir -p "$dir"
 nvcc -std=c++20 -O3 -arch=sm_89 -lineinfo -Xptxas=-v benchmarks/cuda/gpu_machine.cu -o "$dir/gpu_machine"
 "$dir/gpu_machine" > "$dir/hardware.csv"
 ```
+
+## Sparse rows and matrix-free smoothing
+
+The [CPU experiment](../benchmarks/cpu/diffusion.py) compares three
+ways of applying the same [implicit system](numerics.md#finite-volume-regularisation)
+as the GPU study below. Independently build five diagonals from series
+resistances with SciPy. Check every compressed sparse row (CSR) offset,
+column and coefficient, then compare every product with SciPy's.
+The [samples](../benchmarks/results/cpu/diffusion.csv) alternate method
+order after one warm-up. Each entry below is a median time in milliseconds
+over five Python calls, including output allocation.
+
+| Grid | Precision | SciPy CSR | Native CSR, 1 worker | Native CSR, up to 4 | Stencil, 1 worker | Stencil, up to 4 |
+|---|---|---:|---:|---:|---:|---:|
+| 65² | FP64 | 0.0119 | 0.0134 | 0.0092 | 0.0109 | 0.0242 |
+| 513² | FP64 | 1.35 | 1.59 | 0.625 | 0.696 | 0.355 |
+| 1025² | FP32 | 3.25 | 5.04 | 1.91 | 2.45 | 1.34 |
+| 1025² | FP64 | 4.35 | 6.37 | 2.89 | 2.84 | 1.53 |
+
+At 1025² the two FP64 face arrays occupy 16.0 MiB. Native CSR needs
+88.1 MiB with 64-bit indices and offsets. SciPy uses 64.1 MiB with
+32-bit indices. Assembly took 84.8 ms for native CSR from existing
+faces and 41.1 ms for SciPy from cell coefficients, one sample each.
+Count the stored payload and two vectors per product to get logical
+rates of 37.7 GB/s for native CSR and 21.9 GB/s for the stencil with
+four workers. The faster stencil needs fewer bytes per result.
+
+In the original cell loop, checking neighbours required integer
+division and remainder for every cell. The serial FP64 stencil took
+20.47 ms at 1025², slower than CSR despite lower storage. Splitting
+off the end cells of each row leaves unit-stride interior accesses
+and permits SIMD across $z$. With this layout and the
+[scaled flux](verification.md#checking-model-smoothing-independently)
+the whole 29-step serial solve went from 855.65 to 297.56 ms.
+Commit `b9a2ede` contains the earlier cell loop and the original
+measurements in the same two CSV files.
+
+SciPy's single-thread CSR Jacobi CG, including the diagonal, a Python
+iteration counter and no assembly, took 107.8 ms in FP32 and 367.8 ms
+in FP64 at 1025². The corresponding serial native medians were 131.6
+and 297.6 ms. All four used the same step counts within each precision
+and passed the independent residual check. A faster product alone
+does not guarantee a faster solve. Native PCG uses FP64 reductions,
+checks for invalid updates and explicitly retests convergence.
+
+## Device-resident implicit smoothing
+
+The [device solver](../native/src/diffusion_cuda.cu) applies the
+[PCG recurrence](numerics.md#conjugate-gradients) to a backward Euler
+step on the model grid. Write $w_{ij}=w_{ji}$ for face conductance
+including inverse spacing squared. With zero exterior flux,
+
+$$
+(Ap)_i=p_i+\tau\sum_{j\sim i} w_{ij}(p_i-p_j),
+\qquad M_{ii}=1+\tau\sum_{j\sim i}w_{ij}.
+$$
+
+For nonnegative $\tau$ and conductances every diagonal entry is at
+least one. Compute its reciprocal once per cell. This fixed Jacobi
+map is SPD. Since $q=Ap$ and $p^Tq$ require the same centre and
+result, a fused stencil can emit both $q_i$ and a block sum of $p_iq_i$.
+The separate control reads $p$ and $q$ again in a dot kernel.
+Keep $q$ for the residual update in both variants.
+
+For $\rho=r^TM^{-1}r$ the device computes $\alpha=\rho/(p^Tq)$
+before updating $x,r,z=M^{-1}r$ together. Reduce $r^Tr$ and $r^Tz$
+in the same pass and record whether any entry of $x$ changed. A
+single host read per iteration supplies the stopping check and the
+next $\beta=\rho_{\rm new}/\rho$. Compute $p=z+\beta p$ only when
+another step is needed. Verify apparent convergence with a fresh
+$b-Ax$ and restart on failure if iterations remain. In the timed cases
+only the final solution returns as a full vector.
+
+The grid uses up to 2,048 blocks of 256 threads with a grid stride.
+Each thread accumulates FP64 products, even for FP32 fields. Warp
+shuffles reduce 32 lanes, shared memory holds eight warp sums and
+one warp combines them. A final block reduces partial sums, without
+floating-point atomics. A solve uses nine device planes for two sets
+of faces, $b$, $x$, its tentative replacement, $r$, $p$, $q$ and
+the reciprocal diagonal. Partial reductions add 32 bytes per block.
+Keeping a tentative iterate lets a failed update preserve $x$.
+If the squared norm is zero, subnormal or nonfinite the solver
+retrieves the residual to use a scaled norm on the host.
+
+### Complete solver costs
+
+The [comparison](../benchmarks/results/cuda/diffusion.csv) uses
+unit square cells, $\tau=0.75$, diffusivity 1 on the first
+$\lfloor n/2\rfloor$ rows and 0.1 elsewhere, and a Gaussian random
+right hand side with seed 42. All variants required 15 updates at
+relative tolerance $10^{-5}$ in FP32 and 29 at $10^{-10}$ in FP64.
+An independent FP64 flux balance met the corresponding tolerance in
+every timed solve. Compare hardware within a row since the two
+precisions target different errors.
+
+| Grid | Precision | Serial ms | OpenMP ms (up to 4) | Separate CUDA ms | Fused CUDA ms |
+|---|---|---:|---:|---:|---:|
+| 65² | FP32 | 0.45 | 0.56 | 3.38 | 2.31 |
+| 65² | FP64 | 0.75 | 0.76 | 3.01 | 3.26 |
+| 513² | FP32 | 28.38 | 20.25 | 8.05 | 7.57 |
+| 513² | FP64 | 59.10 | 39.28 | 13.64 | 13.06 |
+| 1025² | FP32 | 131.56 | 56.18 | 16.77 | 16.71 |
+| 1025² | FP64 | 297.56 | 131.90 | 33.06 | 33.56 |
+
+Wall time surrounds `solve` in Python, including input checks, Jacobi
+setup, allocations, transfers and returned results. Face construction
+and independent verification are outside this interval. Reverse the
+method order on alternate trials and report medians of four trials
+after a warm-up per method.
+
+The 65² case needs two blocks of up to 4,096 elements for the
+[CPU reductions](../native/src/parallel.hpp). Initially, requesting four
+workers alternated between teams of four for row kernels and two for
+Krylov vectors. A [paired control](../benchmarks/results/cpu/diffusion-teams.csv)
+measured 21.20 ms in FP64 versus 2.21 ms with two requested throughout.
+Capping every stage of the solve by the vector team avoids repeated
+size changes. A [repeat](../benchmarks/results/cuda/diffusion-control.csv)
+using this cap, a parallel diagonal pass and the row stencil gave
+0.83 and 0.82 ms respectively. Both now use at most two workers.
+
+In an earlier mixed experiment, the large FP64 separate variant
+sometimes took over 180 ms following a CPU solve, while the same
+kernel sequence took about 30 ms in isolation. Repeat the large GPU
+cases without intervening CPU solves to test order sensitivity. The
+latest eight trials per variant gave 31.75 ms separate and 37.01 ms
+fused in FP64 with overlapping ranges, and 16.74 and 16.66 ms in
+FP32. There is little evidence of a consistent full-solve win.
+
+### What fusion changed
+
+A separate [Nsight Systems trace](../benchmarks/results/cuda/diffusion-activity.csv)
+checks the actual kernel and transfer counts. For $k$ iterations with no
+restarts, the fused path uses $5k+3$ launches, saving $k$ launches.
+Both variants upload the two face arrays and right hand side. There
+are $k+2$ scalar reads of 24 bytes each, including the initial and
+final residual checks. Match host copies by CUDA correlation ID and
+include the immediately following stream waits. These are medians of
+three traced solves per variant following one warm-up.
+
+* At 65² in FP64, fusing the stencil and partial dot took 0.135 ms
+  across all 29 iterations versus 0.177 ms separately. All fused-path
+  kernels took 0.494 ms in a 3.027 ms interval from the first kernel
+  to the last scalar read. The 31 reads occupied only 0.052 ms of
+  device copy time, while the corresponding host copy and synchronise
+  calls occupied 2.117 ms. The host waits overlap GPU work. Adding
+  those durations would count some time twice.
+* At 1025² in FP32 the same kernel pair went from 1.643 to 1.197 ms.
+  The fused iterate and residual update alone took 3.635 ms.
+  For FP64 the product medians were 7.779 and 8.058 ms with overlapping
+  ranges. Removing one launch and an extra vector pass per iteration
+  did not reliably reduce complete solve time.
+
+For logical bandwidth count each distinct stencil operand once. With
+$b$ bytes per scalar, reading $p$ and all interior face weights and
+writing $q$ gives $b(2n^2+2n(n-1))$ bytes per application. The separate
+dot adds $2bn^2$. Divide by stencil and partial dot kernel time,
+excluding final reduction and scratch. At 1025² the fused rates were
+211 GB/s in FP32 and 121 GB/s in FP64. The separate rates were 230
+and 188 GB/s. Cache reuse can raise these rates above the streaming
+triad. They do not measure DRAM traffic.
+
+### Accuracy floor
+
+At 65² the [tolerance sweep](../benchmarks/results/cuda/diffusion-precision.csv)
+found one FP32 restart at $10^{-7}$. At $10^{-8}$ the final recursive
+relative residual was $5.85\times10^{-9}$ but direct recomputation
+gave $4.70\times10^{-8}$ and independent FP64 fluxes gave
+$4.17\times10^{-8}$. The solver reported the 100-step limit after
+38 restarts. FP64 met the same target in 23 steps without restarting.
+FP64 dot products cannot prevent drift from rounded vector updates.
+
+Run the [experiment](../benchmarks/cuda/diffusion.py) with the
+[OpenMP and CUDA release build](build.md#native-python-openmp-and-cuda).
+The CPU comparison uses SciPy. Only the last command needs Nsight Systems.
+
+```bash
+mkdir -p runs/benchmarks/cpu runs/benchmarks/cuda
+python -m pip install -c benchmarks/constraints.txt scipy
+export OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=false OMP_NUM_THREADS=4
+export OMP_PROC_BIND=spread OMP_PLACES=threads GOMP_SPINCOUNT=1000
+unset OMP_WAIT_POLICY OMP_THREAD_LIMIT
+python -m benchmarks.cpu.diffusion > runs/benchmarks/cpu/diffusion.csv
+python benchmarks/cuda/diffusion.py > runs/benchmarks/cuda/diffusion.csv
+python benchmarks/cuda/diffusion.py --control > runs/benchmarks/cuda/diffusion-control.csv
+python benchmarks/cuda/diffusion.py --precision > runs/benchmarks/cuda/diffusion-precision.csv
+python benchmarks/cuda/diffusion.py --profile > runs/benchmarks/cuda/diffusion-activity.csv
+```

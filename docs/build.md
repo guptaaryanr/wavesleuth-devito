@@ -114,6 +114,12 @@ It needs access to build and runtime dependencies. Add `--with-devito` to
 exercise the JIT and independent finite-difference check. Without optional
 runtimes the corresponding tests skip.
 
+For the [Krylov and conditioning studies](verification.md#krylov-convergence-and-rounding)
+and the [sparse CPU comparison](performance.md#sparse-rows-and-matrix-free-smoothing),
+install the independent SciPy reference with
+`python -m pip install -c benchmarks/constraints.txt scipy`.
+Production solves and the test suite do not require SciPy.
+
 With Devito and the native extension enabled, run all seven problems with
 each solver. The second suite adds the three cases outside the defaults.
 

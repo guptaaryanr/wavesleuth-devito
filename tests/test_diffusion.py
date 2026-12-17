@@ -101,6 +101,36 @@ def test_parallel_fluxes_and_convergence(native):
     np.testing.assert_array_equal(parallel["x"], op.solve(x, .7)["x"])
 
 
+@pytest.mark.parametrize("dtype,weight,load", [(np.float32, 1.e-34, 1.e-13), (np.float64, 1.e306, 1.e3)])
+def test_reciprocal_face_and_step_scales(native, dtype, weight, load):
+    # Raw weight times difference would underflow or overflow in these
+    # two cases, but tau*weight is one and the condition number is three.
+    b = np.array([[load], [-load]], dtype=dtype)
+    tau = 1/weight
+    op = (native.Diffusion32 if dtype == np.float32 else native.Diffusion64)(np.full_like(b, weight), 1., 1.)
+    np.testing.assert_allclose(op.apply(b, shift=1., scale=tau), 3*b, rtol=1e-6)
+    np.testing.assert_allclose(op.assemble(shift=1., scale=tau).apply(b), 3*b, rtol=1e-6)
+    modes = ["native"]
+    if "cuda" in native.forward_backends and native.cuda_status()["available"]:
+        modes.append("cuda")
+    for mode in modes:
+        fit = op.solve(b, tau, execution=mode)
+        assert fit["status"] == "converged"
+        np.testing.assert_allclose(fit["x"], b/3, rtol=1e-6)
+
+
+def test_zero_smoothing_excludes_large_faces_from_ssor(native):
+    solver = native.Forward64(shape=(5, 5), extent=(4., 4.), dt=.25, nt=3, space_order=2,
+                              frequency=6., sources=[(2., 2.)], receivers=[(2., 2.)])
+    mass = np.full((5, 5), .5)
+    data = np.array([[[1.], [1000.], [1.]]])
+    options = dict(smoothness=0., magnitude=1., diffusivity=np.full_like(mass, 1.e306))
+    cg = solver.solve_change(mass, data, **options)
+    fit = solver.solve_change(mass, data, preconditioner="ssor", **options)
+    assert cg["status"] == fit["status"] == "converged"
+    np.testing.assert_array_equal(fit["delta_mass"], cg["delta_mass"])
+
+
 def test_invalid_diffusion_inputs(native):
     d = np.ones((4, 5))
     for bad in (-d, d * np.nan, d[::2], d.T, d[:0]):

@@ -30,13 +30,14 @@ struct Faces {
             if constexpr (Diagonal) sum += w;
             // Disconnected cells never exchange flux. They may differ
             // by more than the maximum finite value of the field type.
-            else if (w != T{}) sum += w*(v[i]-v[j]);
+            else if (w != T{}) sum += (tau*w)*(v[i]-v[j]);
         };
         if (i >= nz) add(i-nz, wx[i-nz]);
         if (i%nz) add(i-1, wz[i-1]);
         if (i%nz+1 < nz) add(i+1, wz[i]);
         if (i+nz < n) add(i+nz, wx[i]);
-        return (Diagonal ? T{1} : v[i]) + tau*sum;
+        if constexpr (Diagonal) return T{1} + tau*sum;
+        else return v[i] + sum;
     }
 };
 

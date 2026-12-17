@@ -1091,3 +1091,97 @@ unset OMP_WAIT_POLICY OMP_THREAD_LIMIT
 python -m pytest -q tests/test_krylov.py
 python benchmarks/inversion/krylov.py --out-dir runs/benchmarks/krylov
 ```
+
+## Conditioning of a measured change
+
+The [independent matrix check](../tests/test_derivatives.py) combines
+a complex-step acoustic Jacobian, tensor-product differences, harmonic
+face weights and an irregular Boolean mask. Build all difference rows
+before restricting columns so fixed neighbours still contribute. Compare
+[normal products](numerics.md#regularised-imaging-of-a-change) with
+$B^T(Bv)$ and fitted increments with an FP64 rectangular least-squares
+solve. Check the predicted change and recompute the normal residual
+from this separate design. For serial, OpenMP and CUDA with plain CG,
+Jacobi and SSOR, require relative product and solution errors below
+$10^{-12}$ and $2\times10^{-9}$ in FP64, or $10^{-5}$ and
+$2\times10^{-4}$ in FP32. All fixed entries must be exactly zero.
+Across all three backends the largest product and solution errors
+were $1.65\times10^{-16}$ and $5.37\times10^{-12}$ in FP64,
+and $5.37\times10^{-8}$ and $8.82\times10^{-7}$ in FP32.
+
+The [conditioning experiment](../benchmarks/inversion/conditioning.py)
+asks a different question. Build the 49 tangent columns for the central
+7 × 7 cells of a 13 × 13 model. Use two shots and five receivers,
+a nonlinear change from a uniform background and Gaussian noise with
+norm 1% of the clean change. For spacing $h$ set
+$\mu=\rho\|JP\|_2^2$ and $\lambda=0.2\mu h^2$. In FP64 compare the
+matrix-free solve with a direct solve of the assembled Gram matrix,
+an SVD least-squares reference on the augmented design $B$ and SciPy
+LSQR on that same rectangular matrix.
+
+| Survey | $\rho$ | $\kappa_2(B)$ | CG steps | CG discrepancy from SVD | CG model error |
+|---|---:|---:|---:|---:|---:|
+| Surrounding | $10^{-2}$ | 7.52 | 40 | 4.49e−11 | 0.133 |
+| Surrounding | $10^{-8}$ | 2,359 | 196 | 3.67e−9 | 0.945 |
+| Centre line | $10^{-2}$ | 9.39 | 30 | 7.41e−12 | 0.658 |
+| Centre line | $10^{-14}$ | 9.33e6 | 34 | 4.04e−6 | 0.655 |
+| Centre line | $10^{-17}$ | 2.95e8 | 34 | 3.66e−3 | 0.655 |
+
+Both errors use relative Euclidean norms in squared slowness. The
+first compares to the reference increment and the second to truth.
+The [full sweep](../benchmarks/results/inversion/conditioning.csv)
+shows rank 49 for the surrounding Jacobian. On the centre line, pairs
+of reflected cells have identical responses. The 21 antisymmetric
+directions are invisible, leaving rank 28. Even a well-conditioned
+regularised system cannot locate the change on the correct side.
+
+At $\rho=10^{-14}$ on the line, the measured Gram condition number
+was $8.71\times10^{13}$ and explicitly solving it gave relative
+discrepancy 0.00177. At $10^{-17}$ that solve reported a singular
+matrix. CG still reached a relative normal residual of
+$2.19\times10^{-15}$. CG and LSQR agreed to the displayed accuracy
+against the SVD in both cases. The reference is itself sensitive to
+rounding on these weakly penalised modes. CG uses a relative normal
+residual threshold of $10^{-11}$, while LSQR uses `atol=btol=1e-12`
+with its own stopping tests. LSQR reduced some discrepancies on the
+surrounding array but did not materially improve physical recovery.
+Keep it as a diagnostic comparator here. The experiment does not
+establish equal computational cost or rule out LSQR for other spectra.
+
+## Checking model smoothing independently
+
+The [finite-volume tests](../tests/test_diffusion.py) check the
+[flux balance](numerics.md#finite-volume-regularisation) without
+using acoustic data. With two cells of width 2 and diffusivities 1
+and 4, the field $(2,0)$ produces $(0.8,-0.8)$ under $L$ and
+$(14/9,4/9)$ after an implicit step of length 1. A zero diffusivity
+disconnects adjacent cells. An independently weighted incidence matrix
+checks general grids, including one-cell dimensions. Compare explicit
+sparse rows, matrix-free products and direct solves, and check symmetry,
+mean preservation, constant states and contraction.
+
+Check reciprocal scales with two unit cells, $\tau D=1$ and an
+antisymmetric load. The implicit eigenvalue is 3. Computing the raw
+flux before multiplying by $\tau$ originally gave a spurious zero
+residual for $D=10^{-34}$ and load amplitude $10^{-13}$ in FP32.
+In FP64, $D=10^{306}$ and amplitude 1,000 overflowed the raw flux.
+Scaling the shared face first gives the expected solution on CPU and
+GPU in both cases. The two SSOR sweeps use the same ordering.
+
+For unit diffusivity and zero exterior flux on the unit interval,
+sample $u(x)=\cos(\pi x)$ at cell centres. The relative spatial errors
+$\|Lu-\pi^2u\|/\|u\|$ were 0.05624, 0.01408, 0.003523 and 0.000881
+with 12, 24, 48 and 96 cells. For 96 cells the exact semi-discrete
+decay is $\exp[-t(2n\sin(\pi/(2n)))^2]$. At $t=0.1$ the errors
+relative to the initial norm were 0.02158, 0.01106, 0.005600 and
+0.002818 in 8, 16, 32 and 64 steps. The tests require spatial order
+$2\pm0.005$ and temporal order $1\pm0.08$.
+
+Run these checks with the [native extension](build.md#native-python-openmp-and-cuda).
+Only the conditioning driver uses SciPy.
+
+```bash
+python -m pytest -s tests/test_derivatives.py tests/test_diffusion.py
+python -m pip install -c benchmarks/constraints.txt scipy
+OPENBLAS_NUM_THREADS=1 python -m benchmarks.inversion.conditioning
+```

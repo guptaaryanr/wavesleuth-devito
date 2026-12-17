@@ -101,17 +101,18 @@ struct System {
                 // Solve (Q+E)y=r then (Q+E^T)z=Qy in the same buffer.
                 const auto wx = diffusion.x_faces(), wz = diffusion.z_faces();
                 const auto nz = diffusion.shape().nz, n = r.size();
+                const T scale = problem.smoothness;
                 for (size_t i = 0; i < n; ++i) {
                     T sum{};
-                    if (i >= nz) sum += wx[i-nz]*z[i-nz];
-                    if (i%nz) sum += wz[i-1]*z[i-1];
-                    z[i] = inv_diagonal[i]*(r[i] + problem.smoothness*sum);
+                    if (i >= nz) sum += (scale*wx[i-nz])*z[i-nz];
+                    if (i%nz) sum += (scale*wz[i-1])*z[i-1];
+                    z[i] = inv_diagonal[i]*(r[i] + sum);
                 }
                 for (size_t i = n; i-- > 0;) {
                     T sum{};
-                    if (i < n-nz) sum += wx[i]*z[i+nz];
-                    if (i%nz != nz-1) sum += wz[i]*z[i+1];
-                    z[i] += inv_diagonal[i]*(problem.smoothness*sum);
+                    if (i < n-nz) sum += (scale*wx[i])*z[i+nz];
+                    if (i%nz != nz-1) sum += (scale*wz[i])*z[i+1];
+                    z[i] += inv_diagonal[i]*sum;
                 }
             }
             stats.apply_seconds += elapsed(t);

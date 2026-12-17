@@ -141,6 +141,54 @@ last use. One writer applies sparse loads in order, even at overlapping
 points. Dense updates and gradient accumulation run across grid cells.
 Only completed results and the error flag return to the host.
 
+## Matrix-free solves
+
+The [C++ solver](../native/include/wavesleuth/krylov.hpp) takes a
+linear map from one read-only span to one disjoint output span and an
+optional inverse preconditioner with the same signature. A
+[change problem](../native/include/wavesleuth/change.hpp) borrows the
+survey, baseline, active mask and optional nonnegative diffusivity for
+one call. The solver stores full model vectors and keeps the fixed
+entries zero. Neither a dense Jacobian nor a sparse data Hessian is
+needed. Continuing the survey example above, let the original traces
+stand for the later observation and subtract the baseline prediction.
+
+```python
+settings = dict(smoothness=1.e-11, magnitude=1.e-10)
+data = traces - predicted
+change = solver.solve_change(m, data, max_iterations=8, **settings)
+b = solver.vjp(m, data)
+residual = b - solver.normal(m, change["delta_mass"], **settings)
+np.testing.assert_allclose(np.linalg.norm(residual), change["true_residual"], rtol=1e-9)
+print(change["status"], change["stats"])
+```
+
+Each normal application uses one `jvp` and one `vjp`. Forming the load
+uses one extra `vjp` and predicting the change uses one extra `jvp`.
+With CUDA, these wave actions use the device and the Krylov model
+vectors stay on the host. The wave memory limit applies to each wave
+action. It excludes model vectors, traces, two face grids and the
+optional reciprocal diagonal.
+
+For the [prior alone](../native/include/wavesleuth/diffusion.hpp),
+`Diffusion32` and `Diffusion64` own the harmonic face weights. Use
+`apply` for the stencil, `assemble` to save fixed compressed sparse rows
+or `solve` for an implicit step. The latter supports serial, OpenMP and
+[device-resident PCG](performance.md#device-resident-implicit-smoothing).
+
+```python
+d = np.ones((24, 32))
+d[12:] = 0.1
+op = wavesleuth_native.Diffusion64(d, dx=1., dz=.5)
+y = np.random.default_rng(12).standard_normal(d.shape)
+matrix = op.assemble(shift=1., scale=.75)
+values, columns, offsets = matrix.csr()
+np.testing.assert_allclose(matrix.apply(y), op.apply(y, shift=1., scale=.75))
+step = op.solve(y, tau=.75, execution="native", rtol=1.e-10)
+assert step["status"] == "converged"
+assert np.linalg.norm(matrix.apply(step["x"])-y) <= 1.e-10*np.linalg.norm(y)
+```
+
 ## SIMD and OpenMP
 
 The [stepper](../native/src/acoustic.cpp) implements the

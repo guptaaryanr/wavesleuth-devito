@@ -34,9 +34,8 @@ void rows(size_t n, int threads, F compute) {
     if (threads < 1) throw std::invalid_argument("Expected a positive thread count");
     int bad = 0;
 #ifdef _OPENMP
-    const int team = std::min({threads, omp_get_num_procs(), omp_get_thread_limit()});
-    #pragma omp parallel for schedule(static) num_threads(team) reduction(|:bad) \
-        if(team > 1 && n >= 4096 && !omp_in_parallel())
+    const int team = detail::vector_threads(n, threads);
+    #pragma omp parallel for schedule(static) num_threads(team) reduction(|:bad) if(team > 1)
 #else
     if (threads > 1) throw std::invalid_argument("Rebuild with WAVESLEUTH_ENABLE_OPENMP=ON");
 #endif
@@ -96,13 +95,50 @@ void Diffusion<T>::apply(std::span<const T> x, std::span<T> y, T shift, T scale,
     check_buffers(n, x, y);
     if (wx_.size() != n) throw std::logic_error("Moved-from diffusion operator");
     check_coefficients(shift, scale);
-    rows(n, threads, [&](size_t i) {
+    if (scale == 0) {
+        rows(n, threads, [&](size_t i) { return y[i] = shift*x[i]; });
+        return;
+    }
+    // Parallelise whole x rows. Resolve the z endpoints separately so
+    // the hot loop has unit stride and no per-cell remainder operations.
+    const auto [nx, nz] = shape_;
+    const auto* u = x.data();
+    auto* __restrict v = y.data();
+    const auto* wx = wx_.data();
+    const auto* wz = wz_.data();
+    // Scale the conductance first. The unscaled flux can overflow or
+    // underflow even when the implicit system is well conditioned.
+    auto flux = [scale](T w, T a, T b) { return w == 0 ? T{} : (scale*w)*(a-b); };
+    auto endpoint = [&](size_t i) {
         T sum{};
-        if (scale != 0) neighbours(i, [&](size_t j, T w) {
-            if (w != 0) sum += w * (x[i]-x[j]);
-        });
-        return y[i] = shift*x[i] + scale*sum;
-    });
+        neighbours(i, [&](size_t j, T w) { sum += flux(w, u[i], u[j]); });
+        v[i] = shift*u[i] + sum;
+        return !std::isfinite(v[i]);
+    };
+    int bad = 0;
+    [[maybe_unused]] const int team = detail::vector_threads(n, threads);
+#ifndef _OPENMP
+    if (threads > 1) throw std::invalid_argument("Rebuild with WAVESLEUTH_ENABLE_OPENMP=ON");
+#else
+    #pragma omp parallel for schedule(static) num_threads(team) reduction(|:bad) if(team > 1)
+#endif
+    for (size_t row = 0; row < nx; ++row) {
+        const auto begin = row*nz;
+        bad |= endpoint(begin);
+        if (nz > 1) bad |= endpoint(begin+nz-1);
+#ifdef _OPENMP
+        #pragma omp simd reduction(|:bad)
+#endif
+        for (size_t i = begin+1; i < begin+nz-1; ++i) {
+            T sum = row ? flux(wx[i-nz], u[i], u[i-nz]) : T{};
+            sum += flux(wz[i-1], u[i], u[i-1]);
+            sum += flux(wz[i], u[i], u[i+1]);
+            if (row+1 < nx) sum += flux(wx[i], u[i], u[i+nz]);
+            v[i] = shift*u[i] + sum;
+            bad |= !std::isfinite(v[i]);
+        }
+    }
+    if (bad) throw std::overflow_error("Nonfinite diffusion result");
 }
 
 template<class T>
