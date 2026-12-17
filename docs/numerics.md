@@ -411,3 +411,128 @@ explicit residual passes. Invalid curvature, nonpositive $r^Tz$ for
 a nonzero residual or nonfinite recurrence values signal breakdown.
 These checks cannot prove symmetry or definiteness of an arbitrary
 supplied map.
+
+## Regularised imaging of a change
+
+Use a fixed, known baseline $m_0=c_0^{-2}$ and two aligned surveys.
+Write $d=d_{\rm monitor}-d_{\rm baseline}$ and $J=F'(m_0)$. If receiver
+noise in each survey is independent with variance $\sigma^2$, subtraction
+doubles the variance. Shared bias cancels only when it is unchanged.
+The Born approximation also leaves a deterministic error of order
+$\|\delta m\|^2$. Reconstruct a **change in squared slowness**, with
+no conversion to speed until $m_0+\delta m$ has been checked for
+positivity. A signed change need not itself be positive.
+
+Let $P$ extend the vector of free parameters $x$ by zero into fixed
+cells. Define $G$ by oriented differences $(u_j-u_i)/h_{ij}$ across
+nearest-neighbour faces. Let $D_f$ be a diagonal matrix of nonnegative
+face weights, initially the identity. With $L=G^TD_fG$ and $u=Px$ set
+
+$$
+q(x)=\tfrac12\|Ju-d\|_2^2+
+      \tfrac\lambda2\|D_f^{1/2}Gu\|_2^2+\tfrac\mu2\|u\|_2^2.
+$$
+
+For any direction $s$, differentiating each squared norm pairs its
+residual with $JPs$, $D_f^{1/2}GPs$ or $Ps$, respectively. Setting the
+coefficient of $s$ to zero gives the normal equations
+
+$$
+ Hx=b,\qquad H=P^T(J^TJ+\lambda L+\mu I)P,\qquad b=P^TJ^Td.
+$$
+
+Thus a product takes one tangent and one transpose plus a local stencil.
+Never mask a propagating wavefield. A face next to a fixed model cell
+penalises departure from zero change across that face. If the model
+fills the grid there is no penalty beyond the outermost cells.
+
+### Identifiability, conditioning and scale
+
+Stack $B=[JP;\sqrt{\lambda}D_f^{1/2}GP;\sqrt{\mu}P]$ vertically and
+use data $[d;0;0]$. A finite-dimensional least-squares minimiser always
+exists by projection onto the range of $B$. The Hessian $B^TB$ is
+symmetric and positive semidefinite. Uniqueness requires a trivial
+common null space of the terms with nonzero weight. With $\mu=0$ and
+$\lambda>0$, differences leave a constant on each connected component
+of positive faces. An adjacent fixed cell can pin such a constant.
+Without such pins the data must distinguish those modes. Poorly
+illuminated modes can remain nearly invisible even with many receivers.
+The production solver requires $\mu>0$, giving
+$s^THs\ge\mu\|s\|^2$ on the active space. Uniqueness of this penalised
+estimate does not imply that the measurements identify every cell.
+
+For full column rank, $\kappa_2(H)=\kappa_2(B)^2$. Applying $B^TB$
+implicitly avoids storing and rounding a dense Gram matrix, but retains
+the squared singular-value ratio. Even a small relative residual can
+give relative solution error up to that ratio times the residual.
+With $D_f=I$ the largest eigenvalue of $L$ is bounded by
+$4(h_x^{-2}+h_z^{-2})$ from the sum of absolute row entries.
+Refining the grid increases the highest resolvable spatial frequency
+and the stiffness of the smoothness term. For the magnitude penalty
+alone each right singular component has signal gain
+$\sigma_j^2/(\sigma_j^2+\mu)$ and noise gain
+$\sigma_j/(\sigma_j^2+\mu)$. Smoothing also attenuates oscillatory
+features, potentially merging distinct targets. Its eigenvectors need
+not coincide with those of the data operator.
+
+The implementation uses Euclidean sums of samples and cells. To model
+continuous integrals with time weight $k$ and cell area $h_xh_z$, divide
+the objective by $k$ and multiply both continuum penalty strengths by
+$h_xh_z/k$ for the same sensors. Averaging instead over $n_d$ samples
+and $n_m$ model cells gives the factor $n_d/n_m$. Include receiver
+quadrature or noise weights separately if needed. Scaling both $J$ and
+$d$ by $a$ requires multiplying both penalties by $a^2$. Retune after
+changing the survey, wavelet or parameter units.
+
+### Finite-volume regularisation
+
+Assign one equal-area control volume centred on each model sample.
+For this prior the outer faces are half a spacing beyond the first and
+last acoustic nodes. This convention preserves symmetry in the same
+Euclidean inner product as the imaging solver. For adjacent cells with
+piecewise constant $D_i,D_j$, continuity of flux through the two half
+cells gives resistance $h/(2D_i)+h/(2D_j)$. The outward flux density
+from $i$ is $D_{ij}(u_i-u_j)/h$, with
+$D_{ij}=2D_iD_j/(D_i+D_j)$, or zero if either side is impermeable.
+Divide the face integral by the cell area to obtain
+
+$$
+ (Lu)_i=\sum_{j\sim i} w_{ij}(u_i-u_j),\qquad w_{ij}=D_{ij}/h_{ij}^2.
+$$
+
+Omit exterior fluxes. Every interior face contributes equal and
+opposite values, so $\mathbf1^TL=0$, $L\mathbf1=0$ and
+$u^TLu=\sum_{i<j}w_{ij}(u_i-u_j)^2\ge0$ over adjacent pairs.
+A compressed sparse row assembly has diagonal $\sum_j w_{ij}$ and
+off-diagonals $-w_{ij}$. The stencil uses the same face twice without
+assembling those rows.
+
+One backward Euler step for $\partial_t z=-Lz$ gives
+$(I+\tau L)z=v$. It uniquely minimises
+$\|z-v\|^2/2+\tau z^TLz/2$. Its eigenmode gains
+$1/(1+\tau\ell)$ for $\ell\ge0$ preserve the mean and contract the
+other modes for any $\tau>0$, up to solve error. Use this as a proximal
+step on a **model increment**. For a data gradient step of length $s$
+and both penalties, divide the trial by $1+s\mu$ and take
+$\tau=s\lambda/(1+s\mu)$. This auxiliary step describes a prior during
+optimisation. It has no physical transport time.
+
+### Fixed preconditioners
+
+On the active space let $R=P^T(\mu I+\lambda L)P=Q+E+E^T$ where $Q$
+is diagonal and $E$ is strictly lower triangular in row-major order.
+Approximate $H$ by this local part. Jacobi applies $Q^{-1}$.
+Symmetric Gauss–Seidel (SSOR with relaxation one) applies
+
+$$
+ M^{-1}=(Q+E^T)^{-1}Q(Q+E)^{-1}.
+$$
+
+Compute a forward triangular solve and then its transposed sweep with
+the diagonal factor between them. Positive diagonal entries make the
+factors invertible and both maps fixed, symmetric positive definite.
+Each skips fixed unknowns but keeps the full face sum in $Q$. The
+preconditioners omit data curvature, so their usefulness depends on
+the relative strengths of the data and prior. An inner CG solve stopped
+by tolerance would generally depend nonlinearly on its right-hand side
+and would not satisfy the fixed-map assumption of ordinary PCG.

@@ -1,6 +1,8 @@
+#include "arrays.hpp"
 #include <wavesleuth/acoustic.hpp>
 #include <wavesleuth/adjoint.hpp>
 #include <wavesleuth/batch.hpp>
+#include <wavesleuth/change.hpp>
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -20,26 +22,14 @@
 namespace py = pybind11;
 
 void bind_krylov(py::module_& module);
+void bind_diffusion(py::module_& module);
 
 namespace {
 
 using namespace wavesleuth;
 
-template<class Real>
-std::span<const Real> view(const py::array& velocity, Shape2D shape) {
-    if (velocity.ndim() != 2 || static_cast<std::size_t>(velocity.shape(0)) != shape.nx ||
-        static_cast<std::size_t>(velocity.shape(1)) != shape.nz) {
-        throw py::value_error("Input field must match grid shape (nx, nz)");
-    }
-    if (!velocity.dtype().equal(py::dtype::of<Real>())) {
-        throw py::type_error("Field dtype must match native field precision");
-    }
-    if (!(velocity.flags() & py::array::c_style) ||
-        reinterpret_cast<std::uintptr_t>(velocity.data()) % alignof(Real) != 0) {
-        throw py::value_error("Field must be aligned and C-contiguous");
-    }
-    return {static_cast<const Real*>(velocity.data()), shape.size()};
-}
+using bindings::take;
+using bindings::view;
 
 py::array_t<float> material(const py::array& velocity) {
     if (velocity.ndim() != 2) throw py::value_error("velocity must have shape (nx, nz)");
@@ -53,15 +43,6 @@ py::array_t<float> material(const py::array& velocity) {
         squared_slowness(shape, input, output);
     }
     return result;
-}
-
-// Each NumPy base capsule owns one moved vector. No workspace pointers escape.
-template<class Real>
-py::array_t<Real> take(std::vector<Real>&& values, std::vector<py::ssize_t> shape) {
-    auto owner = std::make_unique<std::vector<Real>>(std::move(values));
-    py::capsule base(owner.get(), [](void* p) { delete static_cast<std::vector<Real>*>(p); });
-    auto* storage = owner.release();
-    return py::array_t<Real>(shape, storage->data(), base);
 }
 
 using Coordinates = std::vector<std::array<double, 2>>;
@@ -237,6 +218,17 @@ Storage storage_mode(const std::string& name) {
     throw py::value_error("Unknown wavefield storage strategy");
 }
 
+std::span<const std::uint8_t> active_view(const py::object& active, Shape2D shape) {
+    if (active.is_none()) return {};
+    if (!py::isinstance<py::array>(active)) throw py::type_error("Expected a NumPy active mask");
+    const auto mask = py::reinterpret_borrow<py::array>(active);
+    if (!mask.dtype().equal(py::dtype::of<bool>()) || mask.ndim() != 2 ||
+        std::size_t(mask.shape(0)) != shape.nx || std::size_t(mask.shape(1)) != shape.nz ||
+        !(mask.flags() & py::array::c_style))
+        throw py::value_error("Expected C-contiguous Boolean active mask with model shape");
+    return {static_cast<const std::uint8_t*>(mask.data()), shape.size()};
+}
+
 template<class T>
 py::object field(BoundSolver<T>& self, FieldAction action, const py::array& m,
                  const py::array* input, int threads, const std::string& storage = "full",
@@ -251,16 +243,7 @@ py::object field(BoundSolver<T>& self, FieldAction action, const py::array& m,
         if (!py::isinstance<py::array>(weights)) throw py::type_error("Expected NumPy weights");
         request.weights = trace_view(py::reinterpret_borrow<py::array>(weights), self.solver);
     }
-    request.options = {storage_mode(storage), interval, memory, threads};
-    if (!active.is_none()) {
-        if (!py::isinstance<py::array>(active)) throw py::type_error("Expected a NumPy active mask");
-        const auto mask = py::reinterpret_borrow<py::array>(active);
-        if (!mask.dtype().equal(py::dtype::of<bool>()) || mask.ndim() != 2 ||
-            mask.shape(0) != m.shape(0) || mask.shape(1) != m.shape(1) ||
-            !(mask.flags() & py::array::c_style))
-            throw py::value_error("Expected C-contiguous Boolean active mask with model shape");
-        request.options.active = {static_cast<const std::uint8_t*>(mask.data()), shape.size()};
-    }
+    request.options = {storage_mode(storage), interval, memory, threads, active_view(active, shape)};
     FieldResult<T> out;
     {
         py::gil_scoped_release release;
@@ -307,12 +290,81 @@ void bind_fields(py::class_<BoundSolver<T>>& forward) {
        py::arg("threads")=1, py::arg("memory_bytes")=0, "Evaluate half the squared weighted residual and its gradient.");
 }
 
+template<class T>
+ChangeProblem<T> change_problem(BoundSolver<T>& s, const py::array& m, T smoothness, T magnitude,
+                                const py::object& d, const py::object& active, int threads,
+                                const std::string& storage, std::size_t interval, std::size_t memory) {
+    const auto shape = s.solver.config().scheme.grid.shape;
+    ChangeProblem<T> p{view<T>(m, shape), smoothness, magnitude};
+    p.wave = {storage_mode(storage), interval, memory, threads, active_view(active, shape)};
+    if (!d.is_none()) {
+        if (!py::isinstance<py::array>(d)) throw py::type_error("Expected a diffusivity grid");
+        p.diffusivity = view<T>(py::reinterpret_borrow<py::array>(d), shape);
+    }
+    return p;
+}
+
+template<class T>
+void bind_changes(py::class_<BoundSolver<T>>& forward) {
+    using Solver = BoundSolver<T>;
+    forward.def("normal", [](Solver& s, const py::array& m, const py::array& v, T smoothness,
+                             T magnitude, py::object d, py::object active, int threads,
+                             const std::string& storage, std::size_t interval, std::size_t memory) {
+        const auto p = change_problem(s, m, smoothness, magnitude, d, active, threads, storage, interval, memory);
+        const auto x = view<T>(v, s.solver.config().scheme.grid.shape);
+        std::vector<T> y;
+        {
+            py::gil_scoped_release release;
+            std::lock_guard lock(s.workspace);
+            y = ChangeOperator<T>::normal(s.solver, p, x);
+        }
+        return take(std::move(y), {m.shape(0), m.shape(1)});
+    }, py::arg("m").noconvert(), py::arg("v").noconvert(), py::kw_only(),
+       py::arg("smoothness"), py::arg("magnitude"), py::arg("diffusivity")=py::none(),
+       py::arg("active")=py::none(), py::arg("threads")=1, py::arg("storage")="full",
+       py::arg("interval")=0, py::arg("memory_bytes")=0, "Apply the regularised normal operator.");
+    forward.def("solve_change", [](Solver& s, const py::array& m, const py::array& data, T smoothness,
+                                   T magnitude, py::object d, py::object active, int threads,
+                                   const std::string& storage, std::size_t interval, std::size_t memory,
+                                   const std::string& preconditioner, std::size_t limit, double rtol, double atol) {
+        const auto p = change_problem(s, m, smoothness, magnitude, d, active, threads, storage, interval, memory);
+        const auto traces = trace_view(data, s.solver);
+        auto kind = Preconditioner::none;
+        if (preconditioner == "jacobi") kind = Preconditioner::jacobi;
+        else if (preconditioner == "ssor") kind = Preconditioner::ssor;
+        else if (preconditioner != "none") throw py::value_error("Unknown change preconditioner");
+        ChangeResult<T> result;
+        {
+            py::gil_scoped_release release;
+            std::lock_guard lock(s.workspace);
+            result = ChangeOperator<T>::solve(s.solver, p, traces, {limit, rtol, atol, threads}, kind);
+        }
+        using namespace py::literals;
+        const auto& w = result.stats;
+        auto stats = py::dict("jvp_calls"_a=w.jvp_calls, "vjp_calls"_a=w.vjp_calls,
+            "preconditioner_bytes"_a=w.preconditioner_bytes, "wave_workspace_bytes"_a=w.wave_workspace_bytes,
+            "jvp_seconds"_a=w.jvp_seconds, "vjp_seconds"_a=w.vjp_seconds,
+            "setup_seconds"_a=w.setup_seconds, "apply_seconds"_a=w.apply_seconds);
+        auto& r = result.solve;
+        return py::dict("delta_mass"_a=take(std::move(r.x), {m.shape(0), m.shape(1)}),
+            "predicted"_a=take(std::move(result.predicted), {data.shape(0), data.shape(1), data.shape(2)}),
+            "residuals"_a=r.residuals, "true_residual"_a=r.true_residual, "status"_a=r.status,
+            "applications"_a=r.applications, "restarts"_a=r.restarts, "stats"_a=stats);
+    }, py::arg("m").noconvert(), py::arg("delta_data").noconvert(), py::kw_only(),
+       py::arg("smoothness"), py::arg("magnitude"), py::arg("diffusivity")=py::none(),
+       py::arg("active")=py::none(), py::arg("threads")=1, py::arg("storage")="full",
+       py::arg("interval")=0, py::arg("memory_bytes")=0, py::arg("preconditioner")="none",
+       py::arg("max_iterations")=30, py::arg("rtol")=1.e-6, py::arg("atol")=0.,
+       "Solve the linearised change problem with CG or PCG.");
+}
+
 template<class Real>
 void bind_solver(py::module_& module, const char* name) {
     using Binding = BoundSolver<Real>;
     py::class_<Binding> forward(module, name);
     bind_batch<Real>(module, forward);
     bind_fields<Real>(forward);
+    bind_changes<Real>(forward);
     forward
         .def(py::init([](std::array<std::size_t, 2> shape, std::array<double, 2> extent,
                          double dt, std::size_t nt, int space_order, double frequency,
@@ -376,4 +428,5 @@ PYBIND11_MODULE(wavesleuth_native, module) {
     bind_solver<float>(module, "Forward32");
     bind_solver<double>(module, "Forward64");
     bind_krylov(module);
+    bind_diffusion(module);
 }

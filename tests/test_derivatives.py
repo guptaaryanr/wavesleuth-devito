@@ -318,3 +318,63 @@ def test_derivative_results_own_storage(native):
         assert a.flags.c_contiguous and a.flags.writeable
         assert not np.shares_memory(a, m) and not np.shares_memory(a, observations)
         np.testing.assert_array_equal(a, copy)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("execution", ["native", "openmp", "cuda"])
+def test_regularised_product_and_solutions_against_augmented_matrix(native, dtype, execution):
+    """Check masking before and after the product, including fixed neighbours."""
+    if execution not in native.forward_backends or execution == "cuda" and not native.cuda_status()["available"]:
+        pytest.skip(f"{execution} unavailable")
+    cfg = dict(SURVEY, boundary="sponge", space_order=4, shot_mode="sequential")
+    single = dtype == np.float32
+    solver = (native.Forward32 if single else native.Forward64)(**cfg, execution=execution)
+    _, m = medium(dtype)
+    traces, j = dense_jacobian(cfg, m)
+    rng = np.random.default_rng(109)
+    d = rng.uniform(.2, 2, m.shape).astype(dtype)
+    d[3] = 0
+    mask = rng.uniform(size=m.shape) < .65
+    v = rng.standard_normal(m.shape).astype(dtype)
+    delta = (.001*rng.standard_normal(traces.shape)).astype(dtype)
+    lam, mu = 2e-6, .0001
+    # Use tensor differences and independent face weights on the full
+    # grid. Restrict columns only after the boundary rows are in place.
+    nx, nz = m.shape
+    gx = np.kron(np.diff(np.eye(nx), axis=0), np.eye(nz)) / (.75/(nx-1))
+    gz = np.kron(np.eye(nx), np.diff(np.eye(nz), axis=0)) / (1.125/(nz-1))
+
+    def root(a, b):
+        a, b = a.astype(float), b.astype(float)
+        return np.sqrt(2*lam*a*b / np.where(a+b == 0, 1, a+b)).reshape(-1, 1)
+
+    design = np.vstack((j, gx * root(d[:-1], d[1:]), gz * root(d[:, :-1], d[:, 1:]),
+                        np.sqrt(mu)*np.eye(m.size)))[:, mask.ravel()]
+    target = np.pad(delta.ravel().astype(float), (0, len(design)-delta.size))
+    reference = np.linalg.lstsq(design, target, rcond=None)[0]
+    options = dict(smoothness=lam, magnitude=mu, active=mask, diffusivity=d,
+                   threads=2 if execution == "openmp" else 1)
+    product = solver.normal(m, v, **options)
+    assert not np.any(product[~mask])
+    assert relative_error(product[mask], design.T @ (design @ v[mask])) < (1e-5 if single else 1e-12)
+    for preconditioner in ("none", "jacobi", "ssor"):
+        tol = 2e-6 if single else 1e-11
+        result = solver.solve_change(m, delta, **options, preconditioner=preconditioner,
+                                     max_iterations=100, rtol=tol)
+        x = result["delta_mass"]
+        assert result["status"] == "converged" and not np.any(x[~mask])
+        assert relative_error(x[mask], reference) < (2e-4 if single else 2e-9)
+        assert relative_error(result["predicted"].ravel(), j @ x.ravel()) < (2e-5 if single else 1e-12)
+        assert result["true_residual"] <= tol*result["residuals"][0]
+        explicit = design.T @ (target - design @ x[mask])
+        assert np.linalg.norm(explicit) <= (1.e-4 if single else 2.e-11)*result["residuals"][0]
+        print(dtype.__name__, execution, preconditioner, np.linalg.cond(design),
+              relative_error(x[mask], reference), relative_error(product[mask], design.T @ (design @ v[mask])))
+
+
+def test_normal_rejects_overflow_of_finite_terms(native):
+    solver = native.Forward64(shape=(5, 5), extent=(4e40, 4e40), dt=.25, nt=3, space_order=2,
+                              frequency=6., sources=[(0., 0.)], receivers=[(0., 0.)])
+    m = np.full((5, 5), 1.e-76)
+    with pytest.raises(OverflowError):
+        solver.normal(m, np.ones_like(m), smoothness=0., magnitude=np.finfo(float).max)

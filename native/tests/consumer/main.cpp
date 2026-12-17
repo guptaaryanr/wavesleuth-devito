@@ -1,6 +1,8 @@
 // Downstream project using only the installed headers and exported target.
 #include <wavesleuth/batch.hpp>
 #include <wavesleuth/adjoint.hpp>
+#include <wavesleuth/change.hpp>
+#include <wavesleuth/diffusion.hpp>
 #include <iostream>
 #include <vector>
 
@@ -44,4 +46,9 @@ int main() {
     const std::vector<double> mass(model.size(), 1./(1.5*1.5));
     const auto inverse = FieldOperator<double>::run(field, {FieldAction::loss_gradient, mass, reference.traces});
     if (inverse.loss != 0 || inverse.gradient.size() != mass.size()) return 4;
+    const auto fit_change = ChangeOperator<double>::solve(
+        field, {mass, .1, .01}, inverse.residual, {}, Preconditioner::ssor);
+    if (fit_change.solve.status != "converged" || fit_change.solve.true_residual != 0) return 5;
+    Diffusion<double> prior(scheme.grid.shape, 1., 1., mass);
+    if (prior.solve(model, .5, {}).status != "converged") return 6;
 }

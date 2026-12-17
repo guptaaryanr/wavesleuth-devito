@@ -56,6 +56,8 @@ def backend_capabilities() -> dict[str, dict]:
     compiled = ()
     circles = False
     fields = False
+    changes = False
+    diffusion = False
     device = {"available": False, "description": "CUDA extension missing or built without CUDA"}
     if found:
         try:
@@ -64,6 +66,8 @@ def backend_capabilities() -> dict[str, dict]:
                 compiled = getattr(module, "forward_backends", ("native",))
                 circles = hasattr(module.Forward32, "circles")
                 fields = hasattr(module.Forward32, "loss_gradient")
+                changes = hasattr(module.Forward32, "solve_change")
+                diffusion = hasattr(module, "Diffusion32")
                 if "cuda" in compiled:
                     device = module.cuda_status()
         except WaveSleuthError as exc:
@@ -72,6 +76,10 @@ def backend_capabilities() -> dict[str, dict]:
         capabilities[name]["forward_compiled"] = name in compiled
         if fields and name in compiled and name in {"native", "openmp", "cuda"}:
             capabilities[name]["operations"].extend(["predict_mass", "jvp", "vjp", "loss_gradient"])
+            if changes:
+                capabilities[name]["operations"].extend(["normal", "solve_change"])
+            if diffusion:
+                capabilities[name]["operations"].append("diffusion")
             capabilities[name]["field_storage"] = ["full"] if name == "cuda" else [
                 "full", "selective", "checkpoint", "recompute",
             ]

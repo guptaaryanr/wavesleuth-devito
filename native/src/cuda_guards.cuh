@@ -43,7 +43,7 @@ cudaError_t allocate(T*& data, std::size_t bytes) {
     return cudaSuccess;
 }
 
-__global__ void corrupt(unsigned char* cell) {
+static __global__ void corrupt(unsigned char* cell) {
     *cell = 0;
 }
 
