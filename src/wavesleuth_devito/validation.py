@@ -12,7 +12,8 @@ import numpy as np
 
 from .backends import ForwardConfig, backend_capabilities
 from .blind import sha256_file
-from .field import MAX_LINE_TRIALS, mass_bounds, validate_field_execution, validate_field_limits
+from .change import baseline_mass, validate_change_controls
+from .field import MAX_LINE_TRIALS, check_survey, mass_bounds, validate_field_execution, validate_field_limits
 from .io import backend_from_run, load_json, load_run_npz, world_from_run
 from .metadata import ARTIFACT_SCHEMA_VERSION, PROJECT_NAME, __version__, base_metadata
 from .world import anomaly_kind, validate_world, velocity_model_from_world
@@ -199,6 +200,67 @@ def _validate_field(path: Path, data: np.lib.npyio.NpzFile, *, strict: bool) -> 
                    observation_backend=data["observation_backend"].item(), steps=int(steps.size))
 
 
+def _validate_change(path: Path, data: np.lib.npyio.NpzFile, *, strict: bool) -> dict[str, Any]:
+    """Check signed model changes and Krylov stopping evidence without rerunning the survey."""
+    errors = []
+    cfg = ForwardConfig(**json.loads(data["survey_json"].item()))
+    check_survey(cfg)
+    speed = data["background_speed"]
+    if (speed.ndim or speed.dtype.kind not in "iuf" or not np.isfinite(speed) or speed <= 0
+            or cfg.save_wavefield is not False):
+        errors.append("invalid linearisation speed or survey")
+    else:
+        baseline_mass(cfg, speed)
+    backend = data["backend"].item()
+    validate_field_execution(cfg, backend, data["threads"].item(), data["storage"].item(),
+                             data["interval"].item(), data["memory_bytes"].item())
+    limit, rtol, atol = (data[k].item() for k in ("max_iterations", "rtol", "atol"))
+    validate_change_controls(data["smoothness"].item(), data["magnitude"].item(),
+                             data["preconditioner"].item(), limit, rtol, atol)
+    active, delta, history = data["active"], data["delta_mass"], data["residuals"]
+    if (active.shape != tuple(cfg.shape) or active.dtype != bool or not active.any()
+            or delta.shape != active.shape or np.any(delta[~active] != 0)):
+        errors.append("invalid change grid or fixed cell")
+    observed, predicted = data["delta_data"], data["predicted"]
+    if observed.shape != cfg.trace_shape or predicted.shape != cfg.trace_shape:
+        errors.append("trace change shape differs from survey")
+    for array in (delta, observed, predicted, history):
+        if array.dtype != np.float64 or not np.isfinite(array).all():
+            errors.append("expected finite FP64 change arrays")
+            break
+    true, status = data["true_residual"].item(), data["status"].item()
+    steps = history.size-1
+    if (history.ndim != 1 or not 0 <= steps <= limit or np.any(history < 0)
+            or not np.isfinite(true) or true < 0):
+        errors.append("invalid normal residual history")
+    else:
+        target = max(atol, rtol*history[0])
+        if (status not in {"converged", "stagnation", "iteration_limit"}
+                or (status == "converged") != (true <= target)
+                or (status == "iteration_limit" and steps != limit)
+                or (not np.any(observed) and history[0] != 0)
+                or (steps > 0 and history[0] <= target)
+                or (steps == 0 and (status == "stagnation" or np.any(delta)))
+                or (not np.any(delta) and (np.any(predicted) or true != history[0]))):
+            errors.append("inconsistent change solver termination")
+    if strict:
+        if data["project"].item() != PROJECT_NAME or data["schema_version"].item() != ARTIFACT_SCHEMA_VERSION:
+            errors.append("incompatible change schema")
+        if not all(data[k].item() for k in ("version", "created_utc", "baseline_backend", "monitor_backend")):
+            errors.append("missing change provenance")
+        stats = json.loads(data["stats_json"].item())
+        restarts, calls = data["restarts"].item(), data["applications"].item()
+        if (type(restarts) is not int or type(calls) is not int or not 0 <= restarts <= max(0, steps-1)
+                or calls != (steps+1+restarts if steps else 0)
+                or stats["jvp_calls"] != calls+1 or stats["vjp_calls"] != calls+1
+                or not all(np.isfinite(stats[k]) and stats[k] >= 0 for k in (
+                    "jvp_seconds", "vjp_seconds", "setup_seconds", "apply_seconds",
+                    "preconditioner_bytes", "wave_workspace_bytes"))):
+            errors.append("invalid change work counters")
+    return _status(not errors, kind="change", path=str(path), errors=errors, backend=backend,
+                   iterations=steps, status=status)
+
+
 def validate_reconstruction_file(path: str | Path) -> dict[str, Any]:
     """Validate a reconstruction JSON file at the schema level."""
     p = Path(path)
@@ -344,6 +406,8 @@ def validate_artifact_path(path: str | Path, *, strict: bool = False) -> dict[st
         try:
             with np.load(p, allow_pickle=False) as data:
                 if "survey_json" in data:
+                    if data["method"].item() == "invert-change":
+                        return _validate_change(p, data, strict=strict)
                     return _validate_field(p, data, strict=strict)
         except Exception as exc:
             return _status(False, kind="npz", path=str(p), errors=[str(exc)])

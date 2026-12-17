@@ -50,6 +50,33 @@ shapes, monotone decrease and the final unit-weight loss. Strict validation
 also checks the current field schema, provenance, execution settings and
 FP64 array types. Neither check requires a new simulation or ground truth.
 
+## Change reconstruction NPZ
+
+[`invert-change`](inversion.md#recover-a-change-between-surveys) writes
+one FP64 fit per aligned survey pair. The file contains the difference
+and the linearisation point. It omits the individual observations,
+source-world anomaly descriptions and wavefields.
+
+| NPZ member | Meaning |
+|---|---|
+| `method`, `survey_json` | `invert-change` and the common trace-only `ForwardConfig` |
+| `backend`, `baseline_backend`, `monitor_backend` | Solver and input provenance, with `unknown` allowed on imported data |
+| `background_speed`, `active` | Scalar reference speed and Boolean free-cell mask |
+| `delta_mass` | Signed squared-slowness increment on the (x, z) grid, zero on fixed cells |
+| `delta_data`, `predicted` | Monitor minus baseline traces and fitted $J\delta m$, both (gather, time, receiver) |
+| `smoothness`, `magnitude`, `preconditioner` | $\lambda$, $\mu$ and `none`, `jacobi` or `ssor` |
+| `max_iterations`, `rtol`, `atol` | Update budget and normal-equation tolerances |
+| `residuals`, `true_residual` | Initial and subsequent recursive normal residual norms, then a separately checked final norm |
+| `status`, `applications`, `restarts` | Termination reason, normal operator calls including checks, and residual replacements |
+| `stats_json` | Counts, timings and workspace use for wave actions and preconditioning |
+| `threads`, `storage`, `interval`, `memory_bytes` | Execution and wave storage controls |
+
+Validation checks dimensions, fixed cells, finite values, controls and
+consistency of the stopping reason with the reported norms and budget.
+Strict checks also cover provenance, schema and work counters. A valid
+`iteration_limit` result can still have a large residual. Validation
+does not repeat propagation or guarantee positive final squared slowness.
+
 ## Reconstruction JSON
 
 `backend` identifies the predictor and `observation_backend` identifies

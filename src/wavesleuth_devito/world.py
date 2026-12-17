@@ -276,16 +276,7 @@ def validate_world(world: dict[str, Any]) -> None:
         if key not in world:
             raise ValidationError(f"World is missing required key {key!r}.")
 
-    grid = world["grid"]
-    for key in ("nx", "nz", "extent_x", "extent_z"):
-        if key not in grid:
-            raise ValidationError(f"World grid is missing {key!r}.")
-    nx, nz = int(grid["nx"]), int(grid["nz"])
-    extent_x, extent_z = float(grid["extent_x"]), float(grid["extent_z"])
-    if nx < 5 or nz < 5:
-        raise ValidationError("Grid nx and nz must both be at least 5 for this playground.")
-    if extent_x <= 0.0 or extent_z <= 0.0:
-        raise ValidationError("Grid extents must be positive.")
+    validate_survey(world)
 
     medium = world["medium"]
     background_velocity = float(medium.get("background_velocity", 0.0))
@@ -403,6 +394,22 @@ def validate_world(world: dict[str, Any]) -> None:
                 raise ValidationError(f"Blob {idx} radius must be positive.")
             if "velocity" in blob and float(blob["velocity"]) <= 0.0:
                 raise ValidationError(f"Blob {idx} velocity must be positive.")
+
+
+def validate_survey(world: dict[str, Any]) -> None:
+    """Validate grid, acquisition and sampling without requiring a synthetic medium."""
+    if not isinstance(world, dict) or not all(k in world for k in ("grid", "acquisition", "simulation")):
+        raise ValidationError("A survey requires grid, acquisition and simulation settings.")
+    grid = world["grid"]
+    for key in ("nx", "nz", "extent_x", "extent_z"):
+        if key not in grid:
+            raise ValidationError(f"World grid is missing {key!r}.")
+    nx, nz = int(grid["nx"]), int(grid["nz"])
+    extent_x, extent_z = float(grid["extent_x"]), float(grid["extent_z"])
+    if nx < 5 or nz < 5:
+        raise ValidationError("Grid nx and nz must both be at least 5 for this playground.")
+    if extent_x <= 0.0 or extent_z <= 0.0:
+        raise ValidationError("Grid extents must be positive.")
 
     acquisition = world["acquisition"]
     if not isinstance(acquisition.get("sources"), list):

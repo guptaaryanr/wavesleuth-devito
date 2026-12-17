@@ -9,7 +9,7 @@ import numpy as np
 
 from ..exceptions import ValidationError
 from ..geometry import grid_extent, grid_shape, receiver_coordinates, source_coordinates
-from ..world import validate_world
+from ..world import validate_survey, validate_world
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,16 @@ class ForwardConfig:
         cls, world: dict[str, Any], *, shot_mode: str | None = None, save_wavefield: bool = False
     ) -> ForwardConfig:
         validate_world(world)
+        return cls._from_metadata(world, shot_mode, save_wavefield)
+
+    @classmethod
+    def from_survey(cls, survey: dict[str, Any], *, shot_mode: str | None = None) -> ForwardConfig:
+        """Build a trace-only configuration from public experiment settings."""
+        validate_survey(survey)
+        return cls._from_metadata(survey, shot_mode, False)
+
+    @classmethod
+    def _from_metadata(cls, world: dict[str, Any], shot_mode: str | None, save_wavefield: bool) -> ForwardConfig:
         sim = world["simulation"]
         mode = sim.get("shot_mode", "simultaneous") if shot_mode is None else shot_mode
         if mode not in {"simultaneous", "sequential"}:

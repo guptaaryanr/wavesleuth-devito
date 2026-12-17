@@ -22,6 +22,7 @@ from .challenge import (
     run_challenge_suite,
     score_challenge_directory,
 )
+from .change import invert_change
 from .exceptions import DevitoUnavailableError, WaveSleuthError
 from .experiments import compare_acquisitions, run_demo
 from .field import invert_field
@@ -149,16 +150,29 @@ def build_parser() -> argparse.ArgumentParser:
     field.add_argument("run", help="Input observed run .npz path.")
     field.add_argument("--out", required=True, help="Field reconstruction .npz path.")
     field.add_argument("--initial-speed", type=float, help="Initial speed, defaulting to the public background.")
-    field.add_argument("--fixed-border", type=int, default=1, help="Width in grid cells held fixed on each side.")
     field.add_argument("--min-speed", type=float, default=1.0)
     field.add_argument("--max-speed", type=float, default=2.5)
     field.add_argument("--iterations", type=int, default=8)
     field.add_argument("--max-step", type=float, default=0.05, help="Maximum step relative to initial mass.")
-    field.add_argument("--backend", choices=("native", "openmp", "cuda"), default="native")
-    field.add_argument("--threads", type=int, default=1, help="Maximum concurrent CPU workers.")
-    field.add_argument("--storage", choices=("full", "selective", "checkpoint", "recompute"), default="full")
-    field.add_argument("--interval", type=int, default=0, help="Checkpoint interval, 0 for automatic.")
-    field.add_argument("--memory-mib", type=int, default=0, help="Native numerical scratch in MiB, 0 for no cap.")
+    change = subparsers.add_parser("invert-change", help="Reconstruct signed changes between two recorded surveys.")
+    change.add_argument("baseline", help="Reference run .npz.")
+    change.add_argument("monitor", help="Later run .npz with the same survey.")
+    change.add_argument("--out", required=True, help="Change reconstruction .npz path.")
+    change.add_argument("--background-speed", type=float, help="Linearisation speed, defaulting to the baseline background.")
+    change.add_argument("--smoothness", type=float, required=True, help="Nonnegative spatial penalty strength.")
+    change.add_argument("--magnitude", type=float, required=True, help="Positive squared-slowness penalty strength.")
+    change.add_argument("--preconditioner", choices=("none", "jacobi", "ssor"), default="none")
+    change.add_argument("--iterations", type=int, default=30, help="Maximum number of Krylov updates.")
+    change.add_argument("--rtol", type=float, default=1.e-6, help="Relative normal residual tolerance.")
+    change.add_argument("--atol", type=float, default=0., help="Absolute normal residual tolerance.")
+    for command in (field, change):
+        command.add_argument("--fixed-border", type=int, default=1, help="Width in grid cells held fixed on each side.")
+        command.add_argument("--backend", choices=("native", "openmp", "cuda"), default="native")
+        command.add_argument("--threads", type=int, default=1, help="Maximum concurrent CPU workers.")
+        command.add_argument("--storage", choices=("full", "selective", "checkpoint", "recompute"), default="full")
+        command.add_argument("--interval", type=int, default=0, help="Checkpoint interval, 0 for automatic.")
+        command.add_argument("--memory-mib", type=int, default=0, help="Wave workspace limit in MiB, 0 for no cap.")
+    change.set_defaults(func=cmd_invert_change)
     field.set_defaults(func=cmd_invert_field)
 
     p_vworld = subparsers.add_parser("visualize-world", help="Plot a world velocity model.")
@@ -347,6 +361,20 @@ def cmd_simulate(args: argparse.Namespace) -> int:
         noise_seed=args.noise_seed,
     )
     print(f"wrote {args.out}")
+    return 0
+
+
+def cmd_invert_change(args: argparse.Namespace) -> int:
+    fit = invert_change(
+        args.baseline, args.monitor, args.out, background_speed=args.background_speed,
+        fixed_border=args.fixed_border, smoothness=args.smoothness, magnitude=args.magnitude,
+        preconditioner=args.preconditioner, max_iterations=args.iterations, rtol=args.rtol, atol=args.atol,
+        backend=args.backend, threads=args.threads, storage=args.storage, interval=args.interval,
+        memory_bytes=args.memory_mib * 1024**2,
+    )
+    _json_print(dict(out=args.out, backend=args.backend, iterations=len(fit.residuals)-1,
+                     initial_residual=float(fit.residuals[0]), true_residual=fit.true_residual,
+                     status=fit.status, stats=fit.stats))
     return 0
 
 

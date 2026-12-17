@@ -374,3 +374,78 @@ the weight of minimum separation as the effective centre count rises.
 Distances are normalised by the domain diagonal. Coordinates break ties
 in ascending x then z order. These heuristics do not optimise information
 gain. The active leaderboard uses its own score, $100\,\mathrm{IoU}-20e-0.25S$.
+
+## Recover a change between surveys
+
+Use `invert-change` for a small change between two surveys with the
+same geometry, shot mode, time axis, source and modelling settings.
+The following [native build](build.md#native-python-openmp-and-cuda)
+example records a uniform baseline and a faster inclusion. Only the
+simulation uses the inclusion's shape and speed.
+
+```bash
+mkdir -p runs/change
+python - <<'PY'
+from wavesleuth_devito.simulation import simulate_world
+from wavesleuth_devito.world import make_default_world
+
+world = make_default_world("circle", acquisition="ring")
+world["grid"].update(nx=29, nz=29)
+world["simulation"].update(dt=.005, nt=176, source_frequency=7.5,
+                           boundary="sponge", sponge_width=4, sponge_strength=12.)
+for name, speed in [("base", 1.5), ("monitor", 1.56)]:
+    world["medium"]["anomaly_velocity"] = speed
+    simulate_world(world, out_path=f"runs/change/{name}.npz", backend="native",
+                   save_wavefield=False, quiet=True)
+PY
+wavesleuth-devito invert-change runs/change/base.npz runs/change/monitor.npz \
+  --smoothness 1e-11 --magnitude 1e-10 --fixed-border 6 --iterations 18 \
+  --out runs/change/fit.npz
+wavesleuth-devito validate --strict runs/change/fit.npz
+python - <<'PY'
+import numpy as np
+
+with np.load("runs/change/fit.npz") as fit:
+    m = 1 / fit["background_speed"]**2 + fit["delta_mass"]
+    if np.all(m > 0):
+        speed = 1 / np.sqrt(m)
+        print(speed.min(), speed.max())
+    print(np.linalg.norm(fit["predicted"]-fit["delta_data"]) / np.linalg.norm(fit["delta_data"]))
+PY
+```
+
+The fit uses the monitor traces minus the baseline traces. At 18
+steps this example reached `iteration_limit`, with a data residual
+about 0.129 times the observed change. The CLI reports the norm of
+the residual of the [normal equations](numerics.md#regularised-imaging-of-a-change).
+That norm measures solver progress. For the data fit, compare
+`predicted` to `delta_data` in the [archive](schema.md#change-reconstruction-npz).
+The fitted increment is signed. If any updated mass is nonpositive,
+reconsider the linearisation point or penalties before converting to
+speed.
+
+For imported NPZ observations supply `receiver_traces`, `time`,
+`source_coordinates`, `receiver_coordinates` and `world_json` with
+the grid, acquisition and simulation settings. Time and coordinate
+arrays must match the survey rounded to FP32. Include `shot_mode`
+to disambiguate a single recorded gather. Use `--background-speed`
+to set a constant linearisation speed or include `medium.background_velocity`
+in the baseline metadata. No anomaly parameters, truth grids or saved
+wavefields are needed. Misregistration, source drift and timing errors
+can all masquerade as a material change.
+
+* `--fixed-border` fixes a strip of cells to zero change on each side.
+  `--smoothness` weights the squared spatial differences per unit
+  distance and `--magnitude` must be positive. These values depend on
+  the grid and amplitude conventions. See the [scaling discussion](numerics.md#identifiability-conditioning-and-scale).
+* Set `--rtol` and `--atol` for a checked normal residual, or stop
+  early with `--iterations`. Start with plain CG. Compare
+  `--preconditioner ssor` for strong smoothing. The
+  [derivation](numerics.md#fixed-preconditioners) also covers Jacobi.
+* For an array-valued reference speed, a Boolean active region or a
+  spatial prior, call `wavesleuth_devito.change.reconstruct_change`
+  with a trace-only `ForwardConfig`, the difference array, speed,
+  `smoothness` and `magnitude`. Optional `active` and `diffusivity`
+  arrays follow the (x, z) grid. It returns a `ChangeResult` in memory.
+  See the [direct operator examples](architecture.md#matrix-free-solves)
+  for individual products and implicit solves.

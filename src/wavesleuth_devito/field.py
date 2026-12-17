@@ -13,7 +13,7 @@ import numpy as np
 from .backends import ForwardConfig
 from .backends.native import require_native_forward
 from .exceptions import ValidationError, WaveSleuthError
-from .io import backend_from_run, ensure_parent, world_from_run
+from .io import backend_from_run, ensure_parent
 from .metadata import base_metadata
 
 MAX_LINE_TRIALS = 16
@@ -35,7 +35,7 @@ class FieldResult:
         return 1 / np.sqrt(self.mass)
 
 
-def _traces(data, config: ForwardConfig, label: str) -> np.ndarray:
+def survey_traces(data, config: ForwardConfig, label: str) -> np.ndarray:
     if np.asarray(data).dtype.kind not in "iuf":
         raise ValidationError(f"{label} must be real numeric samples.")
     traces = np.require(data, dtype=np.float64, requirements=["C", "A"])
@@ -68,7 +68,7 @@ def validate_field_limits(iterations: int, max_step: float) -> None:
         raise ValidationError("Supply a positive iteration limit and a finite positive step.")
 
 
-def _check_survey(config: ForwardConfig) -> None:
+def check_survey(config: ForwardConfig) -> None:
     """Directly constructed and archived surveys can bypass world validation."""
     if (len(config.shape) != 2 or any(type(n) is not int or n < 5 for n in config.shape)
             or type(config.nt) is not int or config.nt < 3 or len(config.extent) != 2
@@ -88,7 +88,7 @@ def _check_survey(config: ForwardConfig) -> None:
 
 def mass_bounds(config: ForwardConfig, min_speed: float, max_speed: float) -> tuple[float, float]:
     """Check the survey and convert the stable speed box to squared slowness."""
-    _check_survey(config)
+    check_survey(config)
     if not (np.isfinite(max_speed) and 0 < min_speed < max_speed):
         raise ValidationError("Speed bounds must be positive, finite and increasing.")
     config.check_stability(np.asarray(max_speed))
@@ -135,9 +135,9 @@ def reconstruct_field(
     active = np.require(active, requirements=["C", "A"])
     if active.shape != config.shape or active.dtype != bool or not active.any():
         raise ValidationError("Use a boolean grid mask with at least one active cell.")
-    data = _traces(observed, config, "Observations")
+    data = survey_traces(observed, config, "Observations")
     if weights is not None:
-        weights = _traces(weights, config, "Weights")
+        weights = survey_traces(weights, config, "Weights")
         if np.any(weights < 0) or not np.any(weights):
             raise ValidationError("Weights must be nonnegative with at least one positive sample.")
     native = require_native_forward(backend)
@@ -200,6 +200,43 @@ def reconstruct_field(
     return FieldResult(m0, mass, active, predicted, np.asarray(losses), np.asarray(steps), trials, stop)
 
 
+def read_observation(path: Path) -> tuple[ForwardConfig, np.ndarray, str, float | None]:
+    """Read the public survey and data without accessing any hidden model."""
+    try:
+        with np.load(path, allow_pickle=False) as run:
+            world = json.loads(run["world_json"].item())
+            observed = run["receiver_traces"]
+            # Infer the layout only for older runs missing the shot mode.
+            inferred = "sequential" if observed.ndim == 3 else "simultaneous"
+            mode = run["shot_mode"].item() if "shot_mode" in run else inferred
+            origin = backend_from_run(run)
+            config = ForwardConfig.from_survey(world, shot_mode=mode)
+            background = world.get("medium", {}).get("background_velocity")
+            if background is not None:
+                background = float(background)
+                if not np.isfinite(background) or background <= 0:
+                    raise ValidationError("Expected a finite positive public background velocity.")
+            if observed.shape[-2:] != config.trace_shape[1:]:
+                raise ValidationError("Observation dimensions disagree with the survey metadata.")
+            for key, expected in (("time", config.time_axis()), ("source_coordinates", config.sources),
+                                  ("receiver_coordinates", config.receivers)):
+                if not np.array_equal(run[key], np.asarray(expected, dtype=np.float32)):
+                    raise ValidationError(f"Observation {key} disagrees with the survey metadata.")
+    except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError, OverflowError, BadZipFile) as exc:
+        raise ValidationError(f"Cannot read observed run {path}. {exc}") from exc
+    survey_traces(observed, config, "Observations")
+    return config, observed.reshape(config.trace_shape), origin, background
+
+
+def variable_region(config: ForwardConfig, fixed_border: int) -> np.ndarray:
+    if not isinstance(fixed_border, int) or fixed_border < 0 or 2 * fixed_border >= min(config.shape):
+        raise ValidationError("Fixed border must be nonnegative and leave some cells active.")
+    active = np.zeros(config.shape, bool)
+    interior = slice(fixed_border, -fixed_border or None)
+    active[interior, interior] = True
+    return active
+
+
 def invert_field(
     run_path: str | Path,
     out_path: str | Path,
@@ -220,31 +257,12 @@ def invert_field(
     path, output = Path(run_path), Path(out_path)
     if output.suffix != ".npz" or (path.exists() and output.exists() and path.samefile(output)):
         raise ValidationError("Use a separate .npz output for field inversion.")
-    try:
-        with np.load(path, allow_pickle=False) as run:
-            world = world_from_run(run)
-            observed = run["receiver_traces"]
-            # Infer the layout only for older runs missing the shot mode.
-            inferred = "sequential" if observed.ndim == 3 else "simultaneous"
-            mode = run["shot_mode"].item() if "shot_mode" in run else inferred
-            origin = backend_from_run(run)
-            config = ForwardConfig.from_world(world, shot_mode=mode)
-            if observed.shape[-2:] != config.trace_shape[1:]:
-                raise ValidationError("Observation dimensions disagree with the survey metadata.")
-            for key, expected in (("time", config.time_axis()), ("source_coordinates", config.sources),
-                                  ("receiver_coordinates", config.receivers)):
-                if not np.array_equal(run[key], np.asarray(expected, dtype=np.float32)):
-                    raise ValidationError(f"Observation {key} disagrees with the survey metadata.")
-    except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError, OverflowError, BadZipFile) as exc:
-        raise ValidationError(f"Cannot read observed run {path}. {exc}") from exc
-
+    config, observed, origin, background = read_observation(path)
     if initial_speed is None:
-        initial_speed = float(world["medium"]["background_velocity"])
-    if not isinstance(fixed_border, int) or fixed_border < 0 or 2 * fixed_border >= min(config.shape):
-        raise ValidationError("Fixed border must be nonnegative and leave some cells active.")
-    active = np.zeros(config.shape, bool)
-    interior = slice(fixed_border, -fixed_border or None)
-    active[interior, interior] = True
+        if background is None:
+            raise ValidationError("Supply an initial speed when the survey omits the background.")
+        initial_speed = background
+    active = variable_region(config, fixed_border)
     options = dict(min_speed=min_speed, max_speed=max_speed, iterations=iterations, max_step=max_step,
                    backend=backend, threads=threads, storage=storage, interval=interval, memory_bytes=memory_bytes)
     result = reconstruct_field(config, observed, initial_speed, active=active, **options)
@@ -253,7 +271,7 @@ def invert_field(
             ensure_parent(output), **base_metadata(), **options, method="invert-field",
             observation_backend=origin, survey_json=json.dumps(asdict(config), sort_keys=True),
             initial_mass=result.initial_mass, mass=result.mass, active=result.active, velocity=result.velocity,
-            predicted=result.predicted, observed=observed.reshape(config.trace_shape),
+            predicted=result.predicted, observed=observed,
             loss=result.loss, steps=result.steps, trials=result.trials, stop=result.stop,
         )
     except OSError as exc:
