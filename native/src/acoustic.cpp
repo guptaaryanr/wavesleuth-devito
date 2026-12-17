@@ -185,8 +185,13 @@ void WaveStepper<Real>::step(std::span<const Real> forcing) {
 }
 
 template<class Real>
-ForwardSolver<Real>::ForwardSolver(ForwardConfig config)
-    : config_(std::move(config)), stepper_(config_.scheme) {
+ForwardSolver<Real>::ForwardSolver(ForwardConfig config, Execution execution)
+    : execution_(execution), config_(std::move(config)), stepper_(config_.scheme) {
+    require(execution == Execution::reference || execution == Execution::optimized ||
+            execution == Execution::openmp, "Unknown execution mode");
+#ifndef _OPENMP
+    require(execution != Execution::openmp, "Rebuild with WAVESLEUTH_ENABLE_OPENMP=ON");
+#endif
     const auto& acquisition = config_.acquisition;
     require(!acquisition.sources.empty() && !acquisition.receivers.empty(),
             "At least one source and one receiver are required");
@@ -252,45 +257,61 @@ void ForwardSolver<Real>::run(std::span<const Real> velocity, ForwardResult<Real
     result.snapshots.assign(frame_values, Real{0});
     for (std::size_t shot = 0; shot < gathers(); ++shot) {
         if (shot) stepper_.reset();
-        const bool save = config_.save_wavefield && shot + 1 == gathers();
-        const auto end_source = gathers() == 1 ? sources_.size() : shot + 1;
+        if (execution_ != Execution::reference) {
+            cpu_shot(shot, result);
+            continue;
+        }
         for (std::size_t n = 1; n < nt - 1; ++n) {
             stepper_.advance();
-            auto& u = stepper_.current_;
-            // v1 grid load: inject into the new plane after the damped step.
-            const Real signal = stepper_.dt2_ * wavelet_[n];
-            for (std::size_t s = shot; s < end_source; ++s) {
-                const auto& source = sources_[s];
-                for (std::size_t j = 0; j < 4; ++j) {
-                    const auto i = source.indices[j];
-                    if (config_.scheme.boundary == Boundary::dirichlet) {
-                        const auto nz = config_.scheme.grid.shape.nz;
-                        if (i < nz || i >= size - nz || i % nz == 0 || i % nz == nz - 1) continue;
-                    }
-                    u[i] += signal * source.weights[j] / stepper_.mass_[i];
-                    if (!std::isfinite(u[i])) throw std::overflow_error("Nonfinite source injection");
-                }
-            }
-
-            // Receiver row n samples u^(n+1). Endpoint rows remain zero.
-            for (std::size_t r = 0; r < nr; ++r) {
-                const auto& receiver = receivers_[r];
-                Real value = 0;
-                for (std::size_t j = 0; j < 4; ++j) {
-                    value += receiver.weights[j] * u[receiver.indices[j]];
-                }
-                if (!std::isfinite(value)) throw std::overflow_error("Nonfinite receiver sample");
-                result.traces[(shot * nt + n) * nr + r] = value;
-            }
-            if (save && (n + 1) % stride == 0) {
-                std::copy(u.begin(), u.end(), result.snapshots.data() + (n + 1) / stride * size);
-            }
-        }
-        if (save) {
-            const auto final = stepper_.current();
-            std::copy(final.begin(), final.end(), result.final_wavefield.begin());
+            if (!record(shot, n, stepper_.current_, result))
+                throw std::overflow_error("Nonfinite source or receiver");
         }
     }
+}
+
+// Shared shot bookkeeping. Report failure to the caller so an OpenMP worker
+// never has to unwind through a parallel region.
+template<class Real>
+bool ForwardSolver<Real>::record(std::size_t shot, std::size_t n, std::span<Real> u,
+                                 ForwardResult<Real>& result) const noexcept {
+    const auto nt = config_.nt;
+    const auto size = u.size();
+    const auto nr = result.traces.empty() ? 0 : receivers_.size();
+    const auto end_source = gathers() == 1 ? sources_.size() : shot + 1;
+    const auto stride = std::max<std::size_t>(1, nt / 12);
+    const bool save = config_.save_wavefield && shot + 1 == gathers();
+    // v1 grid load: inject into the new plane after the damped step.
+    const Real signal = stepper_.dt2_ * wavelet_[n];
+    for (std::size_t s = shot; s < end_source; ++s) {
+        const auto& source = sources_[s];
+        for (std::size_t j = 0; j < 4; ++j) {
+            const auto i = source.indices[j];
+            if (config_.scheme.boundary == Boundary::dirichlet) {
+                const auto nz = config_.scheme.grid.shape.nz;
+                if (i < nz || i >= size - nz || i % nz == 0 || i % nz == nz - 1) continue;
+            }
+            u[i] += signal * source.weights[j] / stepper_.mass_[i];
+            if (!std::isfinite(u[i])) return false;
+        }
+    }
+
+    // Receiver row n samples u^(n+1). Endpoint rows remain zero.
+    for (std::size_t r = 0; r < nr; ++r) {
+        const auto& receiver = receivers_[r];
+        Real value = 0;
+        for (std::size_t j = 0; j < 4; ++j) {
+            value += receiver.weights[j] * u[receiver.indices[j]];
+        }
+        if (!std::isfinite(value)) return false;
+        result.traces[(shot * nt + n) * nr + r] = value;
+    }
+    if (save && (n + 1) % stride == 0) {
+        std::copy(u.begin(), u.end(), result.snapshots.data() + (n + 1) / stride * size);
+    }
+    if (save && n + 2 == nt) {
+        std::copy(u.begin(), u.end(), result.final_wavefield.begin());
+    }
+    return true;
 }
 
 template class WaveStepper<float>;

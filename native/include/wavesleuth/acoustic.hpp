@@ -11,6 +11,7 @@ namespace wavesleuth {
 
 enum class Boundary { zero_exterior, sponge, dirichlet };
 enum class ShotMode { simultaneous, sequential };
+enum class Execution { reference, optimized, openmp };
 
 struct Grid2D {
     Shape2D shape;
@@ -87,7 +88,7 @@ private:
 template<class Real>
 class ForwardSolver {
 public:
-    explicit ForwardSolver(ForwardConfig config);
+    explicit ForwardSolver(ForwardConfig config, Execution execution = Execution::reference);
     [[nodiscard]] const ForwardConfig& config() const { return config_; }
     [[nodiscard]] std::size_t gathers() const;
 
@@ -102,6 +103,11 @@ private:
         std::array<Real, 4> weights;
     };
     [[nodiscard]] Stencil stencil(Point p) const;
+    bool record(std::size_t shot, std::size_t n, std::span<Real> field,
+                ForwardResult<Real>& result) const noexcept;
+    template<int Order> void propagate_shot(std::size_t shot, ForwardResult<Real>& result);
+    void cpu_shot(std::size_t shot, ForwardResult<Real>& result);
+    Execution execution_;
     ForwardConfig config_;
     WaveStepper<Real> stepper_;
     std::vector<Stencil> sources_, receivers_;
