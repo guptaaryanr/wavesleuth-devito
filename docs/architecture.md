@@ -474,3 +474,120 @@ for single and batched CUDA calls. The default disables contraction.
 A separate build with `WAVESLEUTH_CUDA_FMA=ON` enables it for arithmetic
 experiments. Fused and unfused inversions may follow different refinements
 when small trace changes alter a ranking.
+
+## Distributing shots and inverse solves
+
+[`mpi::Shots`](../native/include/wavesleuth/mpi/shots.hpp) is a collective
+FP64 interface for sequential, trace-only surveys. The application
+initialises MPI with at least `MPI_THREAD_FUNNELED`. Construct and
+destroy the shot object collectively, within the MPI lifetime. It
+duplicates the supplied intracommunicator and uses its local rank
+zero for solver control. Call the same operations in the same order
+from the MPI thread on every member.
+
+Given $s$ shots and $p$ ranks, each rank owns $\lfloor s/p\rfloor$
+consecutive shots, with one extra on each of the first $s\bmod p$
+ranks. `local_shots()` returns their first index and count. Sample
+arrays use the usual gather, time, receiver order and contain exactly
+`local_samples()` entries. Supply the full survey at construction
+and a replicated squared-slowness grid at each call. Empty ranks
+supply empty local records, participate in reductions and allocate
+no wave workspace. The grid size and number of residual norms must
+each fit an MPI signed int count.
+
+| Operation | Additional inputs | Returned on every rank |
+|---|---|---|
+| `run` with `predict` or `jvp` | None for prediction, replicated direction for the tangent | Local predicted traces or tangents |
+| `run` with `vjp` or `loss_gradient` | Local seeds or observations and optional loss weights | Summed gradient and, for loss, summed objective plus local traces and residuals |
+| `normal` | Local trace metric, replicated direction | Regularised normal product |
+| `solve` | Local differences and trace metric | Increment, convergence history and local prediction |
+
+For $A_r=J_r P$ on rank $r$, write $P$ for extension by zero
+outside the active model. With [data weights](numerics.md#separating-acquisition-errors-from-material-changes)
+$W_r$ local to each partition, the equations are
+
+$$
+b=\sum_r A_r^T W_r d_r,\qquad
+Hv=\sum_r A_r^T W_r A_r v+P^T(\lambda L+\mu I)P v.
+$$
+
+The observation mask and nuisance basis must be partitioned by
+shot. Independent per-shot clock and gain terms fit this form.
+Splitting a single clock shared across ranks into independently
+fitted offsets would change the inverse problem.
+
+[Distributed operations](../native/src/shots.cpp) use all-reductions
+for public gradient and normal products. The [serial and distributed
+systems](../native/src/change_system.hpp) share the data weighting,
+prior and preconditioners. A full solve reduces the load to rank
+zero and runs the existing CG or PCG there. Each application, including
+true-residual checks, broadcasts one model direction and reduces
+one model-sized data contribution. Add the prior once after summing.
+A small command broadcast and a failure check accompany each product.
+Only rank zero stores the Krylov recurrence, computes inner products
+and decides when to stop. Summing inner products of replicated
+vectors would multiply them by the rank count. Broadcast the completed
+solution and diagnostics once, then predict local traces. No iteration
+exchanges receiver records or wave histories.
+
+Each active rank can use serial waves, an OpenMP team over its shots
+or CUDA with full history. All MPI buffers are in host memory. Select
+devices externally. `stats()` accumulates local wave time, peak wave
+workspace, step counts, time inside collectives including waits, and
+logical payload since construction or `reset_stats()`. Payload counts
+one operand per collective per participant. Actual traffic depends on
+the MPI implementation. Root vector work, trace weights, the solver
+object and MPI storage are additional to the wave workspace.
+
+Construction compares survey settings and coordinates across ranks.
+At entry, a 64-bit fingerprint diagnoses mismatched model replicas
+and controls without moving an extra grid. Callers remain responsible
+for equality because fingerprints can collide. Ranks agree on local
+application failures before reducing, and root-side CG errors release
+workers waiting for a new direction. This protocol assumes a healthy
+communicator and all processes alive.
+
+The [shot tests](../native/tests/test_shots.cpp) check central
+differences of traces and weighted loss, the global transpose identity,
+normal symmetry, the prior, reconstructed fields and local predictions
+against a single full survey. They include missing observations, partial
+nuisance removal, uneven and empty partitions, subcommunicators, failed
+rank-local input and reuse after errors. Expect numerical agreement to
+tolerance since MPI can change the order of additions.
+
+## Distributing independent experiments
+
+[`mpi::ensemble`](../native/include/wavesleuth/mpi/ensemble.hpp)
+borrows an intracommunicator and assigns a contiguous range of
+global trial indices. With `block` each rank owns consecutive indices.
+With `cyclic` rank $r$ takes offsets $r,r+p,\ldots$ from the start
+of the batch. The counts are identical. Each callback fills a small
+fixed-width row locally. Never enter MPI in a callback or seed its
+random stream by rank. The [rare-event study](../benchmarks/monitoring/rare_events.py)
+uses the cohort and within-cohort index, so changing rank count,
+schedule or checkpoint boundaries preserves the experiment.
+
+All ranks check matching arguments and local allocation success,
+then work independently. One minimum reduction flags the first
+failed or nonfinite trial. A successful batch gathers only scalar
+results with `MPI_Gatherv`. The root restores index order for the
+cyclic case. A batch of $n$ trials with $c$ columns needs $nc$
+doubles on the root plus a second such buffer for cyclic reordering.
+Local temporary storage is at most $\lceil n/p\rceil c$ doubles per
+rank. Keep $nc\le\mathrm{INT\_MAX}$ and stream larger studies in
+batches. Atomic checkpoints allow a new MPI job to resume completed
+work after interruption. Recovery inside a failed MPI job is outside
+this interface.
+
+The separate [`wavesleuth_mpi` module](../native/bindings/mpi.cpp)
+duplicates `MPI_COMM_WORLD`. Import it collectively on the main
+Python thread. It requests `MPI_THREAD_FUNNELED` at initialisation
+and registers cleanup at interpreter exit. If the application already
+initialised MPI it retains ownership of finalisation. Matching calls
+to `run(n, columns, callback, first=0, schedule="cyclic")` return
+an ordered NumPy matrix on rank zero and `None` elsewhere. Broadcast
+the root's Boolean checkpoint decision with `broadcast` and use
+`agree` to propagate local preparation or I/O errors. Every process
+must enter collective calls in the same order, including processes
+without trials. See [the distributed build](build.md#distributed-execution)
+and [the rank-count and restart checks](verification.md#rare-false-alarms).

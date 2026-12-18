@@ -1512,3 +1512,168 @@ python -m benchmarks.monitoring.detection
 python -m benchmarks.monitoring.repeatability
 python -m benchmarks.monitoring.robustness
 ```
+
+## Distributed solver checks
+
+Run `ctest --test-dir build/mpi -R '^mpi_' -V` after the
+[MPI build](build.md#distributed-execution). The
+[shot tests](../native/tests/test_shots.cpp) use three sources,
+four receivers and 42 samples on a heterogeneous 12 × 13 grid.
+They check a centred derivative of the traces and weighted loss
+to relative tolerance $10^{-7}$, the global dot identity and
+normal symmetry to $10^{-11}$, and the final increment and
+predicted data against the serial solution to $10^{-7}$.
+
+Across 1, 2, 3 and 5 ranks, including split communicators and
+three preconditioning choices, each CPU build checked 45 fits.
+The largest relative difference in the increment was
+$1.18\times10^{-12}$ or less with Open MPI 5.0.11 and zero with
+MPICH 4.3.2 and OpenMP. Both used GCC 13.3 on one node.
+The fits took 17–23 updates with relative true residual below
+$5.34\times10^{-10}$. The larger [scaling problems](performance.md#distributed-scaling)
+use a looser stopping criterion and show larger differences.
+
+The [spatial comparisons](numerics.md#spatial-domain-decomposition)
+include seven ranks, so some partitions are narrower than a halo
+or empty. Both CPU MPI implementations passed. The combined
+CUDA build also passed a two-rank full-history shot solve with
+one RTX 4070 Laptop GPU and one CPU rank. All MPI transfers used
+host buffers. Multi-node and multi-GPU execution remain untested.
+
+## Rare false alarms
+
+Can tighter significance levels control false alarms when source
+placement is slightly less repeatable than expected? The smallest
+possible rank with 499 unchanged pairs is $1/500=0.002$. Testing at
+0.1% would miss every change. The [MPI experiment](../benchmarks/monitoring/rare_events.py)
+keeps the [nominal scan](#a-survey-level-test) fixed and calibrates
+it on 19,999 new unchanged pairs. This is a study of the nominal test
+alone. The `monitor` command continues to require agreement under
+both instrument regimes at 5%.
+
+Use separate streams 4001–4005 under root 61583. The
+[score archive](../benchmarks/results/monitoring/rare-scores.npz)
+stores one row per pair in `data`. Its columns are the scan maximum
+and a binary flag for sufficient data. Calibration includes every
+score. A vetoed evaluation pair counts as a missed detection if a
+plume is present and stays in the denominator in every case.
+
+| Start row (zero-based) | Pairs | Environment | Source depth SD |
+|---:|---:|---|---:|
+| 0 | 19,999 | Unchanged, calibration | 2.2 cm |
+| 19,999 | 20,000 | Unchanged, evaluation | 2.2 cm |
+| 39,999 | 4,000 | Unchanged, evaluation | 3.3 cm |
+| 43,999 | 4,000 | Dipping plume, 10 m/s | 2.2 cm |
+| 47,999 | 4,000 | Dipping plume, 15 m/s | 2.2 cm |
+
+Only the source placement distribution changes in the third row.
+The recorder uses the same fine heterogeneous medium, noise model,
+independent baseline per pair and random centre distribution as the
+[earlier evaluation](#sensitivity-under-nominal-repeatability).
+These are synthetic per-visit tests on one earth.
+
+### How much does calibration size matter?
+
+For $n$ calibration scores and level $\alpha$, set
+$k=\lfloor(n+1)\alpha\rfloor$. Reject only for scores strictly above
+the $k$-th largest calibration score. If $k=0$ rejection is impossible.
+For independent continuous null scores, applying their survival
+function gives independent uniform variables. The conditional
+false-alarm probability before the coverage veto is the $k$-th
+smallest such variable. Its distribution over fresh calibrations
+is $\mathrm{Beta}(k,n+1-k)$, with mean $q=k/(n+1)$ and standard
+deviation $\sqrt{q(1-q)/(n+2)}$. At the 1% level, increasing $n$
+from 499 to 19,999 reduces this standard deviation from 0.445 to
+0.070 percentage points. At 0.1% the larger catalogue provides
+20 tail ranks, with standard deviation 0.022 percentage points.
+These calculations require exchangeability with a continuous,
+independently sampled null and cannot account for systematic
+instrument mismatch.
+
+To check the predicted spread, split the first 19,960 calibration
+scores into [40 disjoint catalogues](../benchmarks/results/monitoring/rare-calibration.csv)
+of length 499. Apply each to the same 20,000 nominal evaluation pairs.
+At the 1% level the resulting false-alarm rates ranged from 0.15% to
+1.85% with sample standard deviation 0.455 percentage points. These
+rates share the same finite evaluation sample. They illustrate the
+effect of drawing a different calibration for a fixed evaluation set.
+
+### A small positioning error in the tail
+
+![Rates at three significance levels with pointwise Wilson intervals](../benchmarks/results/monitoring/rare-events.png)
+
+At the 0.1% level, [the larger calibration](../benchmarks/results/monitoring/rare-events.csv)
+gave 20 false alarms in 20,000 nominal repeats (0.10%, 95% Wilson
+interval 0.065–0.154%). Increasing the source depth SD by just
+1.1 cm gave 88 false alarms in 4,000 unchanged repeats (2.20%,
+1.79–2.70%). With the same threshold the observed false-alarm rate
+increased by a factor of 22. Shot-level gain and timing correction
+leaves changes in *relative* arrivals between receivers. Better
+tail estimation cannot compensate for the wrong positioning model.
+Intervals condition on the saved calibration and include no allowance
+for choosing among the levels after looking at the results.
+
+Tightening the level from 5% to 0.1% reduced detection of 10 m/s
+plumes from 3,853 to 2,871 out of 4,000 (71.8%, 70.4–73.1% at
+the stricter level). For 15 m/s plumes the stricter rule detected
+3,953/4,000 (98.8%, 98.4–99.1%). The left panel uses a logarithmic
+axis. The right panel focuses on the upper part of the probability
+scale. Four calibration pairs and one nominal evaluation pair failed
+the data quality check. All other evaluation pairs passed.
+
+### Compute budget and restart
+
+On a Core Ultra 9 185H under WSL2, three rounds repeated the same
+first 1,000 pairs with one, four and eight MPICH ranks. Each rank
+used one guest core. Rotate the starting rank count between rounds
+and start each job with an empty output directory. The [timings and
+score digests](../benchmarks/results/monitoring/rare-timings.csv)
+include building 42 tangent signatures once per active process,
+simulation, scanning, collection and batch output. They exclude
+process startup, imports and final summary production.
+
+| Ranks | Median | Range | Speedup |
+|---:|---:|---:|---:|
+| 1 | 22.350 s | 22.018–22.569 s | 1.00× |
+| 4 | 7.572 s | 6.526–7.993 s | 2.95× |
+| 8 | 6.263 s | 4.952–6.858 s | 3.57× |
+
+All nine jobs reproduced the first 1,000 rows of the saved archive.
+Two independent launches of the complete 51,999-pair experiment on
+eight ranks took 297.113 and 280.936 s and produced identical scores.
+At the matched one-rank rate of 44.7 pairs/s, 281 s would cover
+about 12,600 pairs, fewer than the calibration set alone. This
+estimate assumes similar cost across cohorts. Longer jobs amortise
+signature construction, and other activity on the shared host varied.
+The speedups use only the matched runs.
+
+Each worker records and processes complete surveys locally. Collecting
+two FP64 values per trial gives 831,984 bytes across all batches,
+including rank zero's own results. Gathering both waveform arrays
+would require 10.5 GiB before masks and pilots. Rank zero writes one
+compressed archive per 500 pairs by atomic rename. On restart it
+checks the experiment and native module fingerprint, batch range,
+archive integrity, dimensions and values, then broadcasts the decision
+to skip or recompute the batch. A three-rank restart
+with block scheduling reused the first 500, repaired a truncated
+second batch and recovered the same scores.
+
+With the [MPI and Python modules](build.md#distributed-execution) on the import path,
+run from a checkout. Use a fresh output directory for timing. To
+resume, rerun the same command on a compatible build with the same
+batch size and output path. The rank count and schedule can change.
+Use `--limit 1000` for the pilot and the matched timings. The launcher
+option `-bind-to core` here is specific to MPICH.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MPLBACKEND=Agg
+mpiexec -n 8 -bind-to core python -m benchmarks.monitoring.rare_events
+```
+
+To reproduce the two statistical tables and figure from the retained
+scores with the base Python dependencies, use a single process.
+
+```bash
+python -m benchmarks.monitoring.rare_events \
+  --scores benchmarks/results/monitoring/rare-scores.npz
+```

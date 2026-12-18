@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "wavesleuth-devito"
 dynamic = ["version"]
-description = "Two-dimensional acoustic propagation and inverse problems with Devito, C++20, OpenMP and CUDA."
+description = "Acoustic imaging and environmental monitoring with Devito, C++20, MPI, OpenMP and CUDA."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}

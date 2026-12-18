@@ -48,7 +48,7 @@ def inspect_wheel(wheel: Path, expected: str) -> None:
             raise SystemExit("Wheel package modules are missing")
 
 
-def wheel_smoke(root: Path, env: dict[str, str], expected: str) -> None:
+def wheel_smoke(root: Path, env: dict[str, str], expected: str, schema: str) -> None:
     with tempfile.TemporaryDirectory(prefix="wavesleuth-wheel-") as tmp_raw:
         tmp = Path(tmp_raw)
         wheelhouse = tmp / "wheelhouse"
@@ -83,7 +83,8 @@ from wavesleuth_devito import __version__
 from wavesleuth_devito.metadata import ARTIFACT_SCHEMA_VERSION
 assert version('wavesleuth-devito') == {expected!r}
 assert __version__ == {expected!r}
-assert ARTIFACT_SCHEMA_VERSION == __version__
+assert ARTIFACT_SCHEMA_VERSION == {schema!r}
+from wavesleuth_devito.monitoring.workflow import Monitor
 """
         run([str(py), "-c", code], cwd=tmp, env=clean_env)
         run([str(cli), "--version"], cwd=tmp, env=clean_env)
@@ -101,7 +102,10 @@ def main() -> int:
 
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root / "src"))
-    from wavesleuth_devito import __version__ as expected
+    from wavesleuth_devito import ARTIFACT_SCHEMA_VERSION, __version__ as expected
+    project = (root / "CMakeLists.txt").read_text()
+    if not re.search(r"project\(\s*wavesleuth\s+VERSION\s+" + re.escape(expected) + r"\b", project):
+        raise SystemExit("CMake and Python versions disagree")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(root / "src") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     env.setdefault("MPLBACKEND", "Agg")
@@ -119,7 +123,7 @@ def main() -> int:
     for command in ("doctor", "self-test"):
         run([*cli, command] + (["--try-devito"] if args.with_devito else []), cwd=root, env=env)
     if not args.skip_wheel:
-        wheel_smoke(root, env, expected)
+        wheel_smoke(root, env, expected, ARTIFACT_SCHEMA_VERSION)
     print(f"WaveSleuth-Devito v{expected} release gate passed.")
     return 0
 

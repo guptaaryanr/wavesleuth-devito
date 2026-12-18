@@ -106,6 +106,67 @@ contraction experiments. Strict CUDA uses `--fmad=false` and CPU kernels
 disable implicit contraction. See [verification](verification.md) for
 race detection, guarded allocations and limitations.
 
+## Distributed execution
+
+MPI is optional. Use a matching C++ wrapper, headers, libraries and
+launcher. For the Linux experiments, running `python -m pip install mpich==4.3.2`
+in the active virtual environment supplied all four. Skip this step
+if your system already provides MPI. The distributed
+library uses MPI directly from C++ and has no Python dependency.
+
+These commands build and test a hybrid MPI/OpenMP installation
+including the optional Python bindings. Start with the
+[Python environment](#python-and-optional-runtimes) and the
+`bindings` extra. For a pure C++ build omit both Python options.
+
+```bash
+cmake -S . -B build/mpi -DCMAKE_BUILD_TYPE=Release -DWAVESLEUTH_ENABLE_MPI=ON \
+  -DWAVESLEUTH_ENABLE_OPENMP=ON -DWAVESLEUTH_BUILD_BENCHMARKS=ON \
+  -DWAVESLEUTH_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(command -v python)"
+cmake --build build/mpi --parallel 4
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
+ctest --test-dir build/mpi --output-on-failure --no-tests=error
+cmake --install build/mpi --prefix "$PWD/build/mpi-prefix"
+cmake -S native/tests/consumer -B build/mpi-example -DCMAKE_PREFIX_PATH="$PWD/build/mpi-prefix"
+cmake --build build/mpi-example --parallel 2
+mpiexec -n 3 build/mpi-example/distributed
+```
+
+The [standalone example](../native/tests/consumer/distributed.cpp)
+links `wavesleuth::mpi`. Three ranks split four shots, generate
+nonlinear records and solve for a speed change with checkpointing.
+Only rank zero prints the result. The midpoint speed loss should
+be smaller than the prescribed 50 m/s because the inverse smooths
+the field. The [spatial forward solver](numerics.md#spatial-domain-decomposition)
+uses a separate partition of one grid. Try both communication paths.
+
+```bash
+mpiexec -n 2 build/mpi/native/wavesleuth_mpi_bench medium blocking 1 3 strong
+mpiexec -n 2 build/mpi/native/wavesleuth_mpi_bench medium overlap 1 3 strong
+```
+
+For the [survey ensemble](verification.md#rare-false-alarms) select
+both modules from the same build. This partial run saves two batches
+and then reuses them with a different team. Omit `--limit` to complete
+the full study. The ordinary Python CLI and `wavesleuth_native` do
+not initialise MPI.
+
+```bash
+export PYTHONPATH="$PWD/build/mpi/native"
+mpiexec -n 2 python -m benchmarks.monitoring.rare_events --limit 1000
+mpiexec -n 3 python -m benchmarks.monitoring.rare_events --limit 1000 --schedule block
+```
+
+Tests use up to seven ranks to exercise thin slabs and empty
+partitions. Configure the launcher for the available slots. For
+example a local Open MPI test on a small machine can use
+`-DMPIEXEC_PREFLAGS=--oversubscribe`. For timing, allocate separate
+cores per rank and worker. The [scaling experiments](performance.md#distributed-scaling)
+include a deliberate oversubscription control. For CUDA shot
+operations add the [CUDA options](#native-python-openmp-and-cuda)
+in a fresh directory. Select devices externally per rank. The mixed
+test uses one device on rank zero and the CPU on rank one.
+
 ## Installation and independent reference checks
 
 `python tools/release_gate.py` runs the Python tests, dependency and CLI

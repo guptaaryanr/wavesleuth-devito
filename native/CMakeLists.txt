@@ -194,4 +194,7 @@ if(WAVESLEUTH_ENABLE_MPI)
     install(DIRECTORY include/wavesleuth/mpi DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/wavesleuth")
 endif()
 install(EXPORT wavesleuthTargets NAMESPACE wavesleuth:: DESTINATION "${package_dir}")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wavesleuthConfig.cmake" DESTINATION "${package_dir}")
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/wavesleuthConfigVersion.cmake"
+    VERSION "${PROJECT_VERSION}" COMPATIBILITY SameMajorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wavesleuthConfig.cmake"
+              "${CMAKE_CURRENT_BINARY_DIR}/wavesleuthConfigVersion.cmake" DESTINATION "${package_dir}")

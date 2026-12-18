@@ -11,6 +11,8 @@ These boundaries produce very different speedups.
   workspace size, GPU activity and reduction precision.
 * [Reverse-mode storage](#reverse-mode-storage) compares four ways to
   recover the incident field information needed for a gradient.
+* [Distributed scaling](#distributed-scaling) compares shot, ensemble
+  and spatial decomposition on a single host.
 * [Machine-readable measurements](../benchmarks/results/) contain the
   trials, controls and numerical checks. Run commands from the checkout
   root using the [build guide](build.md). Generate fresh data under
@@ -697,3 +699,255 @@ python benchmarks/cuda/diffusion.py --control > runs/benchmarks/cuda/diffusion-c
 python benchmarks/cuda/diffusion.py --precision > runs/benchmarks/cuda/diffusion-precision.csv
 python benchmarks/cuda/diffusion.py --profile > runs/benchmarks/cuda/diffusion-activity.csv
 ```
+
+## Distributed scaling
+
+**Scope.** All MPI timings below are single-node measurements on
+a shared WSL2 guest on an Intel Core Ultra 9 185H. The guest exposed
+22 logical CPUs in 11 sibling pairs, one NUMA domain and 7.5 GiB of
+RAM. The build used GCC 13.3, Release `-O3 -march=native`, OpenMP,
+MPICH 4.3.2 and CUDA 13.3 for an RTX 4070 Laptop GPU (8,188 MiB).
+The scaling curves use CPU ranks only. The separate mixed test uses
+one GPU and one CPU rank. No inter-node network or multiple GPUs
+were available.
+
+### Choosing a distribution axis
+
+The [single-device profile](../benchmarks/results/mpi/profile.csv)
+times [complete FP64 calls](../benchmarks/mpi/profile.py) on a
+four-shot crosswell survey, with one warm-up and five measured
+calls. Times include host results. The grid spans the same 48 × 40 m
+window. Keep the 26 ms record and halve the time step on the
+finest grid to meet the CFL condition.
+
+| Grid and samples | Serial prediction | CUDA prediction | Serial loss + gradient | CUDA loss + gradient | Serial checkpoint gradient |
+|---|---:|---:|---:|---:|---:|
+| 49 × 41 × 261 | 5.33 ms | 25.60 ms | 13.43 ms | 71.21 ms | 18.75 ms |
+| 97 × 81 × 261 | 17.66 ms | 20.82 ms | 45.74 ms | 74.61 ms | 61.45 ms |
+| 193 × 161 × 521 | 135.03 ms | 53.37 ms | 423.64 ms | 190.42 ms | 481.06 ms |
+
+With $N$ cells, $S$ sequential shots, $K$ updates and $R$ receivers,
+a forward or adjoint action costs $O(SK(N+R))$. The tangent advances
+two fields. One normal product combines a tangent, an adjoint and
+$O(N)$ prior work. A single [resolution contrast](verification.md#what-does-one-reconstructed-value-measure)
+needs a normal solve plus two wave actions. At 49 × 41 cells,
+the joint change fit took 26 CG updates and 753 ms on one CPU worker
+versus 3,403 ms on the GPU. One resolution contrast took 54 updates
+and 1,501 versus 7,205 ms. These small fields leave little work
+per device launch. CUDA won on both large-grid wave operations.
+The profile compares final outputs with the corresponding serial
+result, including the full-history gradient for checkpointing.
+The sampled outputs agreed exactly on this build.
+
+A repeat from the fine [synthetic instrument](inversion.md#what-enters-the-estimate)
+took 19.1 ms on CPU. Constructing 42 tangent signatures once took
+577 ms. The host scan then took 1.47 ms per repeat. These observations
+motivate distributing whole trials in the [rare-event study](verification.md#rare-false-alarms).
+Each rank can reuse its own signatures and send two scalars per pair.
+For a **single** inverse fit, distribute shots and exchange model
+vectors. For one large forward shot, distribute the wave planes.
+
+### Storage and feasibility
+
+A rolling propagator uses $O(N)$ state plus traces. For a reverse
+action on one CPU worker, full history takes $8N(K+2)$ bytes in
+FP64. At 193 × 161 cells the total measured reverse workspace
+fell from 125.2 to 16.6 MiB with [checkpoint replay](#reverse-mode-storage),
+at the cost of 2,076 additional forward updates across the four
+shots. The CSV's history and reverse byte counts apply only to
+the gradient rows. Zero in other rows means unmeasured.
+
+For scale, a hypothetical 0.05 m grid with 0.01 ms sampling uses
+961 × 801 cells and 2,601 samples. A single full history would
+require 14.92 GiB, exceeding both available host RAM and device
+memory individually. With every cell active, the CPU checkpoint
+formula gives about 881 MiB of reverse workspace per worker at
+an interval of 65 updates. These are capacity estimates. We did
+not allocate that history. Distributing shots cannot make an
+oversized **per-shot** history fit. For the measured inverse problems,
+checkpointing already fits comfortably. Spatial decomposition is
+therefore limited to forward propagation. A spatial reverse would
+also need a verified transpose of halo and acquisition operations
+and a local replay policy.
+
+### Timing protocol and scaling problems
+
+The [launcher](../benchmarks/mpi/scaling.py) shuffles 72 configurations
+with seed 7021. Each starts a fresh job, warms up once and times five
+repetitions. The [native benchmark](../benchmarks/mpi/scaling.cpp)
+aligns ranks at a barrier and reports the largest local elapsed time
+per repetition. Exclude startup, solver construction, synthetic data
+preparation for the fit, the trailing barrier and reference checks.
+Include in-call validation, allocations, communication and the entire
+CG iteration sequence. After timing, compare the final result with
+an independent serial execution of the same numerical problem. This
+one error appears in each repetition row. The serial reference can
+use a full grid even when the timed solve holds local slabs only.
+
+* **Spatial** uses a heterogeneous fourth-order sponge problem with
+  120 updates, one off-grid pulse and 17 receivers. Small, medium and
+  large grids are 96 × 96, 384 × 320 and 960 × 768. This spans tiny
+  cache-resident slabs through a 22.5 MiB working set for the largest
+  one-rank solver. The wave travels about 45 m, so these are stencil
+  throughput tests with many initially quiet cells. Weak scaling
+  holds 128 × 384 cells per rank by extending the domain in $x$.
+* **Gradient** uses 97 × 81 cells, 261 samples, 13 receivers and
+  eight shot depths. **Inverse** uses the coarse 49 × 41 grid,
+  the interwell mask, the same records in time and depth and a
+  relative CG tolerance of $10^{-7}$. Invert a noise-free nonlinear
+  difference on the nominal grid. Weak runs use two shots per rank,
+  varying the depth spacing. Scale both penalty coefficients by
+  $S/8$ to keep their weight relative to the average data misfit.
+  Strong solves took 50 updates, weak solves 50–51.
+* **Ensemble** uses 96 localised changes. The first three quarters
+  use one shot each, the remainder five each. This deliberately
+  sorted workload tests scheduling. Weak runs use 24 trials per rank.
+  The output is one trace norm per experiment. The scientific study
+  separately exercises the noisy, fine-grid detector.
+
+![Single-node CPU scaling for four different workloads](../benchmarks/results/mpi/scaling.png)
+
+The [raw repetitions](../benchmarks/results/mpi/scaling.csv) give
+strong speedup $T_1/T_p$, efficiency $T_1/(pT_p)$ and weak efficiency
+$T_1/T_p$ using medians. Each baseline uses one MPI rank with the
+same algorithm and one thread. For the hybrid comparisons count all
+workers. The dashed lines show ideal scaling. The plot uses cyclic
+assignment, full-history gradients and solves, and overlapping exchange
+on the medium strong grid.
+
+| Operation | 1 rank | 2 ranks | 4 ranks | 8 ranks | Strong efficiency at 8 | Weak efficiency at 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| Ensemble | 264 ms | 166 ms | 80.9 ms | 63.9 ms | 51.6% | 44.7% |
+| Gradient | 104 ms | 54.0 ms | 33.9 ms | 25.7 ms | 50.5% | 50.5% |
+| CG solve | 2,736 ms | 1,497 ms | 801 ms | 1,091 ms | 31.3% | 50.3% |
+| Slabs | 27.1 ms | 13.3 ms | 7.24 ms | 8.77 ms | 38.7% | 28.7% |
+
+Across the sweep the largest relative differences were below
+$4\times10^{-17}$ for spatial traces, $1.4\times10^{-16}$ for
+gradients and $3.2\times10^{-7}$ for the recovered increment.
+Ensemble rows matched exactly. The inverse residual tests convergence
+in the normal equations. It need not bound the solution error by
+the same tolerance.
+
+### Predicting time and accounting for lost speedup
+
+The [analysis](../benchmarks/mpi/analyse.py) starts with a constant
+per-shot cost. For rank loads $s_r$ in equivalent shots, predict
+$T_p=T_1\max_r s_r/\sum_r s_r$. For a balanced eight-shot gradient
+this gives 13.0 ms at eight ranks. The measured mean rank work was
+19.8 ms with 5.59 ms inside collectives. The eight-shot CG solve
+required about 1.67 MB of logical collective payload per rank across
+the entire solve. The gradient needed 62,880 bytes. These counts
+charge one operand per collective, independent of transport topology.
+For a broadcast or reduction of $m$ bytes a simple tree model costs
+$O((\alpha+\beta m)\log p)$ with startup $\alpha$ and seconds per
+byte $\beta$. The simple shot prediction omits this cost and root
+vector work.
+
+Moving from four to eight ranks reduced the shots per rank from
+two to one. Yet the median of mean rank wave time grew from 701 to
+761 ms per solve, and collective time from 103 to 313 ms. A pure
+communication explanation misses the slower computation itself.
+Repeated collective waits also expose stragglers at **each** product,
+even if their total wave times are similar. The [reverse-order control](../benchmarks/results/mpi/control.csv)
+gave 1,145 ms at four and 1,195 ms at eight, with overlapping trial
+ranges. Four ranks gave the lower median twice. A portable optimum
+cannot be inferred from these two jobs.
+
+For the uneven ensemble at eight ranks, contiguous blocks put 60
+shot equivalents on the busiest rank versus 24 on average. The model
+predicts 84 ms for blocks and 33 ms for cyclic assignment. Measurements
+were 115 and 64 ms. Cyclic scheduling reduced work imbalance from
+160% to 21% and the mean fraction spent in MPI from 62% to 18%.
+The repeated timings were 115 and 75 ms. This change needs no
+dynamic dispatch or extra result messages.
+
+For an interior slab at stencil radius $r$, communication per step
+is approximately $2(\alpha+8\beta r N_z)$ for two FP64 faces.
+Work scales with $N_xN_z/p$. As a simple empirical prediction, use
+the mean exposed halo time at two ranks in blocking mode as the cost
+of one face over the run. Scale by the maximum number of neighbours.
+For blocking, add that cost to $T_1/p$. For ideal overlap, take the
+larger of the two costs. The calibration includes waiting, so it
+cannot identify a pure network latency. At eight ranks the medium
+overlap model predicted 3.39 ms against 8.77 ms measured. Each
+interior rank sent 1,228,800 bytes. The slowest rank spent 7.19 ms
+outside MPI alone. At four ranks on the large grid, overlapping
+exchange gave 51.0 ms versus 53.2 ms blocking, then 40.6 versus
+47.4 ms on relaunch. Small grids sometimes favoured blocking.
+Even identical single-rank paths varied between jobs. For instance,
+the apparent 5.13× four-rank small-grid blocking speedup fell to
+2.72× in the control. Treat superlinear results cautiously.
+
+### Placement and memory behaviour
+
+For eight workers MPICH bound each rank to a separate group of
+guest cores. OpenMP used close binding to core places, dynamic
+teams disabled and `GOMP_SPINCOUNT=1000`. Additional eight-rank
+controls left placement free, requested CPU IDs 0–7 (four sibling
+pairs according to guest topology), or bound two ranks each to
+logical CPUs 0, 2, 4 and 6. The benchmark samples distinct CPUs
+once before timing on Linux. It cannot observe host thread migration
+or distinguish the physical core types behind the hypervisor.
+Only one NUMA domain was exposed. Rank-local allocations provide
+local first touch but remote-socket costs remain untested.
+
+| Rank × thread layout | Gradient | Medium overlapping slabs |
+|---|---:|---:|
+| 1 × 8 | 81.5 ms | 36.7 ms |
+| 2 × 4 | 47.4 ms | 19.8 ms |
+| 4 × 2 | 42.1 ms | 15.7 ms |
+| 8 × 1, separate cores | 25.7 ms | 8.77 ms |
+| 8 × 1, free placement | 33.2 ms | 13.0 ms |
+| 8 × 1, sibling pairs | 32.7 ms | 14.8 ms |
+| 8 × 1, four logical CPUs | 132 ms | 552 ms |
+
+Per-step OpenMP teams incur overhead on short row ranges. With
+oversubscription, 98% of the slab time was inside MPI and the
+maximum trailing barrier wait rose from about 5 µs to 8 ms.
+This agrees with poor scheduling of waiting peers. The timers
+cannot separate progress, copies and waiting inside MPI.
+
+At eight ranks the gradient's measured peak wave workspace per
+rank fell from 16.1 to 3.06 MiB with checkpointing. Across ranks
+that is 128.5 versus 24.5 MiB. Summed process peaks fell from
+326 to 221 MiB. Gradient time rose from 25.7 to 34.8 ms as the
+step count rose from 4,144 to 6,216. In contrast, local slab
+workspace on the large grid fell from 22.5 to 2.92 MiB going
+from one to eight ranks. Each process still carries MPI, output
+and allocator overhead.
+
+In the CSV, `steps` counts updated $x$ rows for slabs and complete
+plane steps otherwise. Work counts local stencil work including
+preparation for slabs, trial loops for ensembles and wave calls for
+shots. Imbalance is maximum divided by mean rank work minus one.
+The MPI fraction divides mean time in MPI including halo posting
+and waits by the maximum rank time. The trailing barrier measures
+residual skew separately. Linux RSS is the process high-water mark
+before serial verification. Summing peaks can count shared pages
+more than once and the peaks can occur at different times.
+
+### Reproduction
+
+Use the [MPI build](build.md#distributed-execution) with
+`-DCMAKE_CXX_FLAGS_RELEASE="-O3 -march=native -DNDEBUG"`. Add
+the CUDA options for the single-device comparison, or drop
+`--cuda` for a CPU-only profile. Set `PYTHONPATH` to the matching
+build's `native` directory. The default scaling launcher uses MPICH
+binding syntax. Use `--unbound` instead of `--hybrid` on other
+launchers and choose ranks to fit the allocation.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MPLBACKEND=Agg
+python -m benchmarks.mpi.profile --cuda
+binary=build/mpi/native/wavesleuth_mpi_bench
+python -m benchmarks.mpi.scaling "$binary" --hybrid
+python -m benchmarks.mpi.scaling "$binary" --hybrid --controls --out runs/benchmarks/mpi/control.csv
+python -m benchmarks.mpi.analyse
+python -m benchmarks.mpi.analyse --input runs/benchmarks/mpi/control.csv --out-dir runs/benchmarks/mpi/control
+```
+
+To regenerate the plot and summary from the saved observations
+alone, run `python -m benchmarks.mpi.analyse --input benchmarks/results/mpi/scaling.csv`.
+The control sweep produces only a summary table. It leaves speedup
+and efficiency blank for cases without a fresh one-rank baseline.

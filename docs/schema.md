@@ -5,7 +5,9 @@ and artifact schema. Run `wavesleuth-devito validate --strict PATH ...`
 on individual worlds, NPZ files, reconstructions or challenge and active
 directories. Strict validation warns on manifest version differences. Strict checks
 also require a manifest for blind runs. Keep relative paths anchored at
-the working directory used to generate the run.
+the working directory used to generate the run. WaveSleuth 2.0 keeps
+the 1.0.0 artifact schema. The package version records which code
+created a file and can change independently of its schema.
 
 ## World and observation
 

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(consumer LANGUAGES CXX)
-find_package(wavesleuth CONFIG REQUIRED)
+find_package(wavesleuth 2 CONFIG REQUIRED)
 add_executable(example main.cpp)
 target_link_libraries(example PRIVATE wavesleuth::wavesleuth)
 if(TARGET wavesleuth::mpi)

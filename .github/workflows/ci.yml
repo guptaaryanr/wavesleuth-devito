@@ -66,6 +66,32 @@ jobs:
           cmake --build build/schedules --target wavesleuth_cpu --parallel 2
           ctest --test-dir build/schedules -R '^wavesleuth_cpu$' --output-on-failure --no-tests=error
 
+  distributed:
+    runs-on: ubuntu-latest
+    env:
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify native MPI, hybrid execution and the consumer
+        run: |
+          python -m pip install -e ".[bindings,test]" mpich==4.3.2
+          cmake -S . -B build/mpi -DCMAKE_BUILD_TYPE=Release -DWAVESLEUTH_ENABLE_MPI=ON \
+            -DWAVESLEUTH_ENABLE_OPENMP=ON -DWAVESLEUTH_BUILD_BENCHMARKS=ON \
+            -DWAVESLEUTH_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(command -v python)"
+          cmake --build build/mpi --parallel 2
+          ctest --test-dir build/mpi -R '^mpi_' --no-tests=error --output-on-failure
+          cmake --install build/mpi --prefix "$PWD/build/prefix"
+          cmake -S native/tests/consumer -B build/consumer -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
+          cmake --build build/consumer --parallel 2
+          mpiexec -n 3 build/consumer/distributed
+          export PYTHONPATH="$PWD/build/mpi/native"
+          mpiexec -n 2 python -m benchmarks.monitoring.rare_events --limit 9 --batch 5
+          mpiexec -n 3 python -m benchmarks.monitoring.rare_events --limit 9 --batch 5 --schedule block
+
   reference:
     runs-on: ubuntu-latest
     env:

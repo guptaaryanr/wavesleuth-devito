@@ -1,8 +1,10 @@
 # From traces to a reconstruction
 
-Use the [build guide](../docs/build.md) to install the Python package
-and choose a solver. These commands run from the project root. They use
-Devito by default. Choose fresh output directories because rerunning a
+Use the [single-process CPU setup](../README.md#first-reconstruction-on-a-cpu)
+for a C++ reconstruction. For the commands below install the optional
+[Devito runtime](../docs/build.md#python-and-optional-runtimes).
+They run from the project root and use Devito by default.
+Choose fresh output directories because rerunning a
 challenge replaces its generated files.
 
 ```bash

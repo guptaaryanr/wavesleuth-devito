@@ -883,7 +883,8 @@ extensive change. The seven visits illustrate behaviour, and are
 excluded from calibration and rate estimates.
 
 The [replay commands](../README.md#monitor-a-changing-reservoir) use
-independent Devito acquisition and native reconstruction. See the
+native reconstruction. For this figure, add `--acquisition devito` to
+`monitor-demo` to use the independent forward implementation. See the
 [model mismatch controls](verification.md#testing-the-inverse-crime)
 and [active acquisition study](#choosing-the-next-crosswell-source)
 for effects of prior information and measurement budgets.

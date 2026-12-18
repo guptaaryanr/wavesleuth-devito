@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(wavesleuth LANGUAGES CXX)
+project(wavesleuth VERSION 2.0.0 LANGUAGES CXX)
 
 include(CTest)
 include(GNUInstallDirs)
