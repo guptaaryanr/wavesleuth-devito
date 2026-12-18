@@ -47,6 +47,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
   "native: requires the optional wavesleuth_native extension built by CMake",
   "devito: tests that require Devito and may compile a tiny operator"
