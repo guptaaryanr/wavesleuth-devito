@@ -33,6 +33,16 @@ class Decision:
     nominal_p: float | None = None
 
 
+def quality_issue(pair: Pair) -> str | None:
+    """Check the support of a validated pair before declaring a detection."""
+    available = complete_windows(pair.observed)
+    if np.min(available.mean(axis=(1, 2))) < .5 or available.mean() < .70:
+        return "insufficient coverage"
+    if not np.all(np.any(available & (pair.baseline[:, 3:-3] != 0), axis=(1, 2))):
+        return "silent reference shot"
+    return None
+
+
 def rank_probability(null_scores: np.ndarray, score: float) -> float:
     """Finite-sample upper-tail rank. Treat ties conservatively."""
     null = np.asarray(null_scores, dtype=float)
@@ -104,11 +114,9 @@ class Detector:
 
     def decide(self, pair: Pair) -> Decision:
         pair.check(self.scanner.config)
-        available = complete_windows(pair.observed)
-        if np.min(available.mean(axis=(1, 2))) < .5 or available.mean() < .70:
-            return Decision("inconclusive", "insufficient coverage")
-        if not np.all(np.any(available & (pair.baseline[:, 3:-3] != 0), axis=(1, 2))):
-            return Decision("inconclusive", "silent reference shot")
+        reason = quality_issue(pair)
+        if reason is not None:
+            return Decision("inconclusive", reason)
         if self.method in ("joint", "calibrate") and pair.pilot is None:
             return Decision("inconclusive", "no independent instrument pilot")
         trial = self.scanner.scan(pair, self.method)
