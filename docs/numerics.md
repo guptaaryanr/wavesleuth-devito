@@ -1,4 +1,4 @@
-# The serial acoustic scheme
+# Acoustic discretisation and inverse methods
 
 ## Physical problem
 
@@ -612,3 +612,63 @@ checks a larger case with a missing receiver, sample gaps and three
 dependent nuisance columns. It differences nonlinear forward runs,
 keeps all three columns in a joint least-squares problem and checks
 the reduced product, both solves and the unweighted prediction.
+
+## Spatial domain decomposition
+
+For a single large shot, [`SpatialSolver`](../native/include/wavesleuth/mpi/spatial.hpp)
+splits the $x$ axis into contiguous slabs. Each rank holds all $z$
+samples on its rows. Let $I_p$ be the half-open interval of global
+rows owned by rank $p$. For stencil radius $r$, enlarge $I_p$ by $r$
+rows on each side, clipped to the global domain, to obtain $H_p$.
+An empty rank has $I_p=H_p=\varnothing$. Divide the $N_x$ rows as
+evenly as possible, assigning one extra row to each of the first
+$N_x\bmod P$ ranks.
+
+Only $L_h u^n$ in the [recurrence](#survey-convention) needs remote
+data. The other terms use the old time level, mass and damping at
+the same node. Before each update, $p$ sends the rows of $u^n$ in
+$I_p\cap H_q$ directly to each other rank $q$ needing them.
+For slabs at least $r$ rows wide, this sends $2rN_z$ values per
+interior rank per step. With order four, a single-row slab can force
+a direct transfer to the second neighbour. There are no diagonal
+messages. No timestep requires a global barrier.
+
+The [blocking version](../native/src/spatial.cpp) pairs a send in
+one direction with a receive from the other via `MPI_Sendrecv`.
+The overlap version posts receives and sends and then computes
+every row whose stencil depends only on owned values. It waits for
+all requests before updating the remaining bands. For an interior
+rank the overlap window has $\max(0,|I_p|-2r)$ rows. Nonblocking
+calls permit progress during this work, but the MPI runtime may
+defer transfers until the wait. The update overwrites $u^{n-1}$,
+so the current plane remains intact while its sends are outstanding.
+
+Both versions reuse the [CPU stencil](../native/src/stencil.hpp).
+At a partition boundary the halo supplies actual neighbours. Odd
+reflection or zero extension applies only beyond a **physical** edge.
+The [sponge taper](../native/src/survey.hpp) uses distance to global
+walls. Local velocity checks enforce the same CFL bound on every
+slab. Since every node belongs to one owner, the conjunction of these
+checks enforces the global bound.
+
+Each source corner contributes only on its owner, with the nodal mass
+and the same injection order as in serial. Apply each receiver weight
+on its owner too. Linearity allows one sum reduction of the completed
+partial traces to rank zero after all shots. This can regroup additions
+for a receiver crossing a cut. The numerical workspace includes four
+arrays of $|H_p|N_z$ values, one pulse, one full trace buffer and local
+source and receiver corners. Saved snapshots and the final plane stay
+distributed on $I_p$. Empty ranks still participate in the collectives.
+This design suits large grids with sparse measurements. Each full trace
+buffer and each individual message must fit an MPI `int` element count.
+
+The [spatial tests](../native/tests/test_spatial.cpp) compare each
+owned field and saved frame with the serial reference and check traces
+on the communicator root. A one-update pulse straddles a partition
+with speeds 1 and 2 on opposite sides. A colocated receiver has
+weights $(3,9,1,3)/16$. The predicted sample at $k=1/8$ is
+$(9+81+4(1+9))/(256\cdot64)$, independently of rank count. Other
+tests cover repeated sources, wide rows, one-row partitions, both
+precisions and a source overflow confined initially to one owner.
+In that case all ranks complete the message schedule and reject the
+result together.
