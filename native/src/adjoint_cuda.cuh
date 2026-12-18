@@ -2,7 +2,7 @@
 // and two rolling planes stay resident throughout a call.
 template<int Order, class T>
 __global__ void incident_step(Parameters<T> p, const T* before, const T* now, T* after) {
-    advance_tile<Order, T, false, false>(p, now, after, nullptr, before);
+    advance_plane<Order, T>(p, now, after, nullptr, before);
 }
 
 // Both the tangent and the scaled cotangent use the homogeneous stencil.
@@ -11,7 +11,7 @@ __global__ void incident_step(Parameters<T> p, const T* before, const T* now, T*
 template<int Order, class T>
 __global__ void dual_step(Parameters<T> p, const T* now, T* old,
                           const T* a, const T* b, const T* c, T* h) {
-    advance_tile<Order, T, false, false>(p, now, old, nullptr);
+    advance_plane<Order, T>(p, now, old, nullptr);
     const auto z = size_t(blockIdx.x)*blockDim.x + threadIdx.x;
     if (z >= p.nz) return;
     for (size_t x = size_t(blockIdx.y)*blockDim.y + threadIdx.y; x < p.nx;

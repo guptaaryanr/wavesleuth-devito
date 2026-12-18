@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from wavesleuth_devito.scoring import (
     budgeted_challenge_score,
@@ -12,10 +13,7 @@ from wavesleuth_devito.scoring import (
     trace_mismatch,
     window_trace_data,
 )
-from wavesleuth_devito.world import (
-    make_default_world,
-    make_demo_world,
-)
+from wavesleuth_devito.world import make_default_world
 
 
 def test_center_error() -> None:
@@ -42,15 +40,10 @@ def test_score_circle_perfect_center() -> None:
     assert np.isclose(score["iou"], 1.0)
 
 
-def test_trace_mismatch_zero_for_identical_traces() -> None:
-    traces = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
-    assert trace_mismatch(traces, traces) == 0.0
-
-
-def test_trace_mismatch_supports_3d_trace_cube() -> None:
-    observed = np.ones((2, 5, 3), dtype=np.float32)
-    simulated = observed.copy()
-    assert trace_mismatch(observed, simulated) == 0.0
+@pytest.mark.parametrize("shape", [(5, 3), (2, 5, 3)])
+def test_identical_traces_have_zero_mismatch(shape):
+    traces = np.ones(shape, dtype=np.float32)
+    assert trace_mismatch(traces, traces.copy()) == 0.0
 
 
 def test_trace_time_window() -> None:
@@ -73,62 +66,24 @@ def test_correlation_mismatch_scale_invariant() -> None:
     assert np.isclose(trace_mismatch(observed, simulated, metric="correlation"), 0.0)
 
 
-def test_budgeted_challenge_score_prefers_better_iou() -> None:
-    good = budgeted_challenge_score({"supported": True, "iou": 0.8, "normalized_center_error": 0.02}, n_forward_runs=50, n_sources=3, n_receivers=8)
-    bad = budgeted_challenge_score({"supported": True, "iou": 0.2, "normalized_center_error": 0.2}, n_forward_runs=50, n_sources=3, n_receivers=8)
-    assert good["score"] > bad["score"]
-
-
-def test_budgeted_challenge_score_ignores_runtime() -> None:
-    reconstruction_score = {"supported": True, "iou": 0.8, "normalized_center_error": 0.02}
-    fast = budgeted_challenge_score(
-        reconstruction_score,
-        n_forward_runs=50,
-        n_sources=4,
-        n_receivers=12,
-        runtime_seconds=1.0,
-    )
-    slow = budgeted_challenge_score(
-        reconstruction_score,
-        n_forward_runs=50,
-        n_sources=4,
-        n_receivers=12,
-        runtime_seconds=999.0,
-    )
-    assert fast["score"] == slow["score"]
+def test_budgeted_score_rewards_fit_and_ignores_runtime():
+    score = dict(supported=True, iou=0.8, normalized_center_error=0.02)
+    budget = dict(n_forward_runs=50, n_sources=4, n_receivers=12)
+    fast = budgeted_challenge_score(score, **budget, runtime_seconds=1.)
+    slow = budgeted_challenge_score(score, **budget, runtime_seconds=999.)
+    worse = budgeted_challenge_score(dict(score, iou=0.2), **budget)
+    assert fast["score"] == slow["score"] > worse["score"]
     assert fast["runtime_scored"] is False
     assert "seconds" not in fast["formula"]
 
 
-def test_scoring_reports_velocity_error() -> None:
-    world = make_demo_world()
-    score = score_circle_reconstruction(
-        world,
-        predicted_center_x=0.55,
-        predicted_center_z=0.52,
-        predicted_radius=0.12,
-        predicted_anomaly_velocity=2.41,
-    )
-    assert score["supported"] is True
-    assert round(score["velocity_error"], 2) == 0.21
-    assert score["relative_velocity_error"] > 0.0
-    assert score["contrast_error"] > 0.0
-
-
-def test_score_reconstruction_includes_velocity_error() -> None:
-    world = make_demo_world()
-    reconstruction = {
-        "best_candidate": {
-            "center_x": 0.55,
-            "center_z": 0.52,
-            "radius": 0.12,
-            "anomaly_velocity": 2.41,
-            "mismatch": 0.1,
-        }
-    }
-    score = score_reconstruction(world, reconstruction)
-    assert round(score["velocity_error"], 2) == 0.21
+def test_reconstruction_velocity_and_contrast_errors(staged_reconstruction):
+    score = score_reconstruction(staged_reconstruction["world"], staged_reconstruction)
+    assert score["supported"]
     assert score["predicted_anomaly_velocity"] == 2.41
+    assert score["velocity_error"] == pytest.approx(0.21)
+    assert score["relative_velocity_error"] == pytest.approx(0.21 / 2.2)
+    assert score["contrast_error"] == pytest.approx(0.21)
 
 
 def test_score_ellipse_perfect_candidate() -> None:

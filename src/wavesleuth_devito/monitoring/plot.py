@@ -1,7 +1,5 @@
 """Diagnostic plots keep held-out scenario labels separate from the decision."""
 
-import numpy as np
-
 
 def render_history(path, rows, images):
     import matplotlib.pyplot as plt

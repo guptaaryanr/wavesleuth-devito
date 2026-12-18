@@ -8,12 +8,20 @@ import matplotlib.pyplot as plt
 import numpy as np
 from wavesleuth_native import Forward64
 
-from wavesleuth_devito.monitoring.environment import anomaly, background, coordinates, region, survey
-from wavesleuth_devito.monitoring.observations import NOMINAL_NOISE, Recorder, repeat_settings
+from benchmarks import write
+from wavesleuth_devito.monitoring.environment import (
+    anomaly,
+    background,
+    coordinates,
+    region,
+    survey,
+)
+from wavesleuth_devito.monitoring.observations import (
+    NOMINAL_NOISE,
+    Recorder,
+    repeat_settings,
+)
 from wavesleuth_devito.monitoring.resolution import resolution
-
-from . import write
-
 
 SAMPLES = 512
 FILTER = np.array([1., 2., 1.])/np.sqrt(6.)

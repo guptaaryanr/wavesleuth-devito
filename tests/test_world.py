@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import numpy as np
 
+from wavesleuth_devito.geometry import (
+    candidate_axes,
+    receiver_coordinates,
+    source_coordinates,
+)
 from wavesleuth_devito.world import (
     SUPPORTED_WORLD_KINDS,
     anomaly_mask_from_world,
@@ -19,15 +24,20 @@ def test_default_worlds_validate() -> None:
         world = make_default_world(kind)
         validate_world(world)
         assert world["medium"]["anomaly"]["kind"] == kind
+        model = velocity_model_from_world(world)
+        assert model.shape == (world["grid"]["nx"], world["grid"]["nz"])
+        assert np.isfinite(model).all() and np.unique(model).size >= 2
+        if kind != "layered":
+            assert anomaly_mask_from_world(world).any()
 
 
 def test_velocity_model_shape_and_values_for_circle() -> None:
     world = make_default_world("circle")
     model = velocity_model_from_world(world)
-    assert model.shape == (world["grid"]["nx"], world["grid"]["nz"])
-    assert np.isclose(model.min(), world["medium"]["background_velocity"])
-    assert np.isclose(model.max(), world["medium"]["anomaly_velocity"])
-    assert np.count_nonzero(model == world["medium"]["anomaly_velocity"]) > 0
+    bg = background_velocity_model_from_world(world)
+    assert bg.shape == model.shape
+    assert np.allclose(bg, world["medium"]["background_velocity"])
+    np.testing.assert_allclose(np.unique(model), [bg[0, 0], world["medium"]["anomaly_velocity"]])
 
 
 def test_blob_generation_is_deterministic() -> None:
@@ -36,28 +46,18 @@ def test_blob_generation_is_deterministic() -> None:
     assert a["medium"]["anomaly"] == b["medium"]["anomaly"]
 
 
-def test_crossfire_world_has_multiple_sources() -> None:
-    world = make_default_world("circle", acquisition="crossfire")
-    assert len(world["acquisition"]["sources"]) == 3
-    assert world["simulation"]["shot_mode"] == "sequential"
-
-
-def test_background_model_is_homogeneous_for_circle() -> None:
+def test_coordinates_and_search_margin():
     world = make_default_world("circle")
-    bg = background_velocity_model_from_world(world)
-    assert bg.shape == (world["grid"]["nx"], world["grid"]["nz"])
-    assert np.allclose(bg, world["medium"]["background_velocity"])
-
-
-def test_extended_world_kinds_generate_models() -> None:
-    for kind in ("ellipse", "ring", "two-circles", "crack", "circle-layered"):
-        world = make_default_world(kind)
-        validate_world(world)
-        model = velocity_model_from_world(world)
-        assert model.shape == (world["grid"]["nx"], world["grid"]["nz"])
-        assert np.isfinite(model).all()
-        assert np.unique(model).size >= 2
-        assert anomaly_mask_from_world(world).any()
+    src, rec = source_coordinates(world), receiver_coordinates(world)
+    assert src.shape == (1, 2) and rec.shape[1] == 2
+    assert np.all(rec[:, 1] > src[0, 1])
+    crossfire = make_default_world("circle", acquisition="crossfire")
+    assert crossfire["simulation"]["shot_mode"] == "sequential"
+    assert source_coordinates(crossfire).shape == (3, 2)
+    assert receiver_coordinates(crossfire).shape == (10, 2)
+    xs, zs, margin = candidate_axes(world, 5)
+    np.testing.assert_allclose(xs, np.linspace(margin, 1 - margin, 5))
+    np.testing.assert_array_equal(zs, xs)
 
 
 def test_circle_layered_background_excludes_circle() -> None:

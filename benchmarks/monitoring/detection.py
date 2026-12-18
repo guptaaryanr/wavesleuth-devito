@@ -1,4 +1,4 @@
-"""Split the choice of statistic, null calibration and independent operating curve."""
+"""Calibrate and evaluate nominal and displacement-aware monitoring on disjoint samples."""
 
 import argparse
 from dataclasses import replace
@@ -7,17 +7,16 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmarks import write
 from wavesleuth_devito.monitoring.detection import CORRECTION, WIDTH, Detector, Scanner
 from wavesleuth_devito.monitoring.environment import anomaly
 from wavesleuth_devito.monitoring.imaging import Imager
 from wavesleuth_devito.monitoring.observations import Recorder, repeat_settings
 
-from . import write
-
 
 def draw(split, index):
-    """Keep all calibration and evaluation streams distinct from development."""
-    rng = np.random.default_rng([84219 if split == 0 else 61583, split, index])
+    """Use independent streams for each cohort and survey."""
+    rng = np.random.default_rng([61583, split, index])
     center = tuple(rng.uniform([15., 13.], [33., 27.]))
     settings = repeat_settings(rng)
     return rng, center, settings
@@ -30,25 +29,6 @@ def trial(recorder, split, index, peak, kind="plume", stress=False):
         settings = replace(settings, source_depth=.12, receiver_depth=.15, bandwidth=.004)
     change = anomaly(recorder.config, kind, amplitude=peak/1000, center=center)
     return recorder.measure(change, settings, rng), center
-
-
-def develop(out):
-    """Choose among eight scans using only paired development examples."""
-    imager, recorder = Imager(), Recorder()
-    candidates = {w: Scanner(imager, w) for w in (2., 4.)}
-    scores = {(w, m): [] for w in candidates for m in ("raw", "calibrate", "project", "joint")}
-    for i in range(160):
-        peak = 0 if i < 80 else (12 if i < 120 else 25)
-        pair, _ = trial(recorder, 0, i, peak, kind="broad" if i%4 == 0 else "plume")
-        for (width, method), values in scores.items():
-            values.append(candidates[width].scan(pair, method).score)
-    rows = []
-    for (width, method), values in scores.items():
-        differences = np.subtract.outer(values[80:], values[:80])
-        auc = np.mean((differences > 0) + .5*(differences == 0))
-        rows.append(dict(width=width, method=method, auc=auc))
-    write(out/"development.csv", rows)
-    print(*sorted(rows, key=lambda x: -x["auc"]), sep="\n")
 
 
 def wilson(hits, n):
@@ -110,17 +90,83 @@ def evaluate(out):
         reliable = [r["peak_m_s"] for r in summary if r["case"] == "plume" and r["fraction"]-delta >= .80]
         print("80% power, margin", delta, "first tested peak", min(reliable, default=None))
 
+    return calibration, summary
+
+
+def assess(out, nominal, summary):
+    scanner = Scanner(Imager(), WIDTH)
+    recorder = Recorder()
+    stress = [scanner.scan(trial(recorder, 60, i, 0, stress=True)[0], CORRECTION).score for i in range(499)]
+    write(out/"displaced.csv", [dict(repeat=i, score=s) for i, s in enumerate(stress)])
+    detector = Detector(scanner, CORRECTION, nominal, stress_scores=stress)
+    rows = []
+    for group, (backend, moved, peaks) in enumerate((
+        ("native", False, (0, 10, 20, 40, 60, 80, 100)),
+        ("native", True, (0, 10, 20, 40, 60, 80, 100)),
+        ("devito", False, (0, 80)),
+    )):
+        recorder = Recorder(backend=backend)
+        for peak in peaks:
+            n = (400 if peak == 0 else 160) if backend == "native" else 100
+            split = 1000*(group+1)+peak
+            detected = nominal_hits = ambiguous = 0
+            distances = []
+            for i in range(n):
+                pair, centre = trial(recorder, split, i, peak, stress=moved)
+                decision = detector.decide(pair)
+                nominal_hits += decision.nominal_p is not None and decision.nominal_p <= .05
+                detected += decision.outcome == "detected"
+                ambiguous += decision.outcome == "inconclusive"
+                if peak and decision.location is not None:
+                    distances.append(float(np.linalg.norm(np.subtract(decision.location, centre))))
+            low, high = wilson(detected, n)
+            rows.append(dict(backend=backend, displaced=moved, peak_m_s=peak, split=split, trials=n,
+                             nominal_detected=nominal_hits, detected=detected, inconclusive=ambiguous,
+                             fraction=detected/n, lower95=low, upper95=high,
+                             median_m=np.median(distances) if distances else None))
+            print(backend, moved, peak, nominal_hits, detected, ambiguous, n, flush=True)
+    write(out/"robustness.csv", rows)
+    plot(out, rows, summary)
+
+
+def plot(out, rows, summary):
+    import matplotlib.pyplot as plt
+
+    nominal = [r for r in summary if r["case"] in ("unchanged", "plume")]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
+
+    def curve(ax, series, color, label):
+        x, p, lo, hi = ([float(r[k]) for r in series] for k in ("peak_m_s", "fraction", "lower95", "upper95"))
+        ax.fill_between(x, lo, hi, color=color, alpha=.15, linewidth=0)
+        ax.plot(x, p, "o-", color=color, markersize=4, label=label)
+
+    teal, rust = "#087b74", "#b64c1b"
+    curve(axes[0], [r for r in nominal if float(r["peak_m_s"]) <= 20], teal, "Nominal repeats")
+    axes[0].set_title("A   Nominal calibration", loc="left", weight="bold")
+    axes[0].set_xticks(range(0, 21, 4))
+    axes[0].set_ylabel("Fraction declared changed")
+    axes[1].set_title("B   Both calibrations must agree", loc="left", weight="bold")
+    for moved, color, label in [(False, teal, "Nominal repeats"), (True, rust, "Displaced repeats")]:
+        curve(axes[1], [r for r in rows if r["backend"] == "native" and r["displaced"] == moved],
+              color, label)
+    for ax in axes:
+        ax.set_ylim(-.03, 1.04)
+        ax.set_xlabel("Peak speed decrease (m/s)")
+        ax.axhline(.8, color="#728695", ls="--", lw=1)
+        ax.grid(axis="y", color="#dce4ea")
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.legend(loc="lower right", frameon=False)
+    fig.savefig(out/"operating.png", dpi=145)
+    plt.close(fig)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=Path("runs/benchmarks/monitoring"))
-    parser.add_argument("--stage", choices=("develop", "evaluate", "both"), default="both")
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    if args.stage != "evaluate":
-        develop(args.out_dir)
-    if args.stage != "develop":
-        evaluate(args.out_dir)
+    calibration, summary = evaluate(args.out_dir)
+    assess(args.out_dir, calibration, summary)
 
 
 if __name__ == "__main__":

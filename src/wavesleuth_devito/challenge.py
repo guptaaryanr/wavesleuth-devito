@@ -114,7 +114,6 @@ def make_challenge_world(challenge: str) -> tuple[dict[str, Any], dict[str, Any]
     """Return `(world, settings)` for a named challenge."""
     if challenge not in SUPPORTED_CHALLENGES:
         raise ValidationError(f"Unsupported challenge {challenge!r}. Supported: {', '.join(SUPPORTED_CHALLENGES)}")
-    world = make_demo_world()
     meta = CHALLENGE_METADATA[challenge]
     settings: dict[str, Any] = {
         "challenge": challenge,
@@ -139,20 +138,7 @@ def make_challenge_world(challenge: str) -> tuple[dict[str, Any], dict[str, Any]
         "method": "circle-grid-search",
     }
     if challenge == "mask-cell-easy":
-        world = make_default_world("mask-blocks", name="challenge_mask_cell_easy", acquisition="crossfire")
-        world["grid"].update({"nx": 54, "nz": 54, "extent_x": 1.0, "extent_z": 1.0})
-        world["simulation"].update(
-            {
-                "nt": 340,
-                "dt": 0.0015,
-                "space_order": 4,
-                "source_frequency": 18.0,
-                "shot_mode": "sequential",
-                "boundary": "none",
-                "sponge_width": 0,
-                "sponge_strength": 0.0,
-            }
-        )
+        world = make_default_world("mask-blocks", acquisition="crossfire")
         # Channel normalization suppresses the amplitude contrast that distinguishes cells.
         settings.update({
             "method": "cell-search",
@@ -161,53 +147,20 @@ def make_challenge_world(challenge: str) -> tuple[dict[str, Any], dict[str, Any]
             "known_shape_parameters": ["cell_grid_size", "anomaly_velocity"],
             "normalize_traces": False,
         })
-    elif challenge == "ellipse-easy":
-        world = make_default_world("ellipse", name="challenge_ellipse_easy", acquisition="crossfire")
-        world["grid"].update({"nx": 52, "nz": 52, "extent_x": 1.0, "extent_z": 1.0})
-        world["simulation"].update(
-            {
-                "nt": 360,
-                "dt": 0.0015,
-                "space_order": 4,
-                "source_frequency": 18.0,
-                "shot_mode": "sequential",
-                "boundary": "sponge",
-                "sponge_width": 5,
-                "sponge_strength": 12.0,
-            }
-        )
-        settings.update({
-            "method": "ellipse-grid-search",
-            "candidate_grid_size": 5,
-            "refine_levels": 1,
-            "known_shape_parameters": ["radius_x", "radius_z", "angle_degrees", "anomaly_velocity"],
-        })
-    elif challenge == "circle-noisy":
-        world["name"] = "challenge_circle_noisy"
-        settings.update({"noise_level": 0.035, "amplitude_jitter": 0.035, "time_jitter": 0.0015})
-    elif challenge == "circle-limited-angle":
-        world["name"] = "challenge_circle_limited_angle"
-        world["acquisition"] = acquisition_preset("top-only")
-        world["simulation"]["shot_mode"] = "sequential"
-        settings.update({"refine_levels": 1})
-    elif challenge == "circle-radius-velocity":
-        world["name"] = "challenge_circle_radius_velocity"
-        settings.update({"search_radius": True, "search_velocity": True, "refine_levels": 0, "search_strategy": "joint"})
-    elif challenge == "circle-radius-velocity-staged":
-        world["name"] = "challenge_circle_radius_velocity_staged"
-        settings.update({
-            "search_radius": True,
-            "search_velocity": True,
-            "refine_levels": 1,
-            "search_strategy": "staged",
-            "top_k_refine": 5,
-            "final_refine_top_k": 1,
-            "parameter_prior": "none",
-            "radius_prior_weight": 0.0,
-            "velocity_prior_weight": 0.0,
-        })
     else:
-        world["name"] = "challenge_circle_easy"
+        world = make_demo_world("ellipse" if challenge == "ellipse-easy" else "circle")
+        if challenge == "ellipse-easy":
+            settings.update(method="ellipse-grid-search",
+                            known_shape_parameters=["radius_x", "radius_z", "angle_degrees", "anomaly_velocity"])
+        elif challenge == "circle-noisy":
+            settings.update(noise_level=0.035, amplitude_jitter=0.035, time_jitter=0.0015)
+        elif challenge == "circle-limited-angle":
+            world["acquisition"] = acquisition_preset("top-only")
+        elif challenge == "circle-radius-velocity":
+            settings.update(search_radius=True, search_velocity=True, refine_levels=0)
+        elif challenge == "circle-radius-velocity-staged":
+            settings.update(search_radius=True, search_velocity=True, search_strategy="staged")
+    world["name"] = "challenge_" + challenge.replace("-", "_")
     validate_world(world)
     return world, settings
 
@@ -627,7 +580,7 @@ def run_challenge(
         figures={key: figures / f"{key}.png" for key in ("world", "reconstruction", "uncertainty", "traces")},
     )
 
-    score = score_reconstruction(world, reconstruction)
+    score = score_reconstruction(world, reconstruction) if blind else reconstruction["score"]
     secret_hashes = secret_world_hashes(world, secret_world_path) if blind else {
         "secret_world_sha256": None,
         "secret_world_file_sha256": None,

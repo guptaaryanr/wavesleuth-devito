@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from itertools import product
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
 from .backends import DEFAULT_BACKEND
-from .blind import hidden_answer_score, is_blind_public_world
+from .blind import is_blind_public_world
 from .exceptions import UnsupportedWorldError, ValidationError
 from .geometry import candidate_axes, grid_extent
 from .io import (
@@ -22,8 +23,7 @@ from .metadata import base_metadata
 from .scoring import (
     center_error,
     probability_map_from_mismatch_map,
-    score_circle_reconstruction,
-    score_ellipse_reconstruction,
+    score_reconstruction,
     trace_mismatch,
 )
 from .simulation import ForwardTraceEngine
@@ -55,13 +55,11 @@ def _candidate_grid_around(
     *,
     grid_size: int,
     margin: float,
-    center_x: float | None = None,
-    center_z: float | None = None,
-    span_x: float | None = None,
-    span_z: float | None = None,
+    center_x: float,
+    center_z: float,
+    span_x: float,
+    span_z: float,
 ) -> tuple[np.ndarray, np.ndarray, float]:
-    if center_x is None or center_z is None or span_x is None or span_z is None:
-        return candidate_axes(world, grid_size, margin=margin)
     extent_x, extent_z = grid_extent(world)
     half_x = max(float(span_x) / 2.0, 1.0e-6)
     half_z = max(float(span_z) / 2.0, 1.0e-6)
@@ -80,9 +78,7 @@ def _candidate_grid_around(
     )
 
 
-def _as_positive_values(values: Sequence[float] | None, *, label: str) -> list[float] | None:
-    if values is None:
-        return None
+def _as_positive_values(values: Sequence[float], *, label: str) -> list[float]:
     cleaned = sorted({round(float(v), 10) for v in values})
     if not cleaned:
         raise ValidationError(f"{label} cannot be empty.")
@@ -108,32 +104,10 @@ def default_velocity_values(background_velocity: float, base_velocity: float) ->
     return [max(0.05, float(v)) for v in values]
 
 
-def _candidate_key(center_x: float, center_z: float, radius: float, velocity: float) -> tuple[float, float, float, float]:
-    return (round(float(center_x), 8), round(float(center_z), 8), round(float(radius), 8), round(float(velocity), 8))
-
-
-def _parameter_penalty(
-    *,
-    radius: float,
-    velocity: float,
-    reference_radius: float,
-    reference_velocity: float,
-    parameter_prior: str,
-    radius_prior_weight: float,
-    velocity_prior_weight: float,
-) -> float:
-    if parameter_prior == "none":
-        return 0.0
-    if parameter_prior != "reference":
-        raise ValidationError("parameter_prior must be 'none' or 'reference'.")
-    penalty = 0.0
-    if radius_prior_weight:
-        scale = max(abs(float(reference_radius)), 1.0e-12)
-        penalty += float(radius_prior_weight) * ((float(radius) - float(reference_radius)) / scale) ** 2
-    if velocity_prior_weight:
-        scale = max(abs(float(reference_velocity)), 1.0e-12)
-        penalty += float(velocity_prior_weight) * ((float(velocity) - float(reference_velocity)) / scale) ** 2
-    return float(penalty)
+def _velocities(values, search_velocity, background, reference):
+    if values is None:
+        values = default_velocity_values(background, reference) if search_velocity else [reference]
+    return _as_positive_values(values, label="anomaly_velocity_values")
 
 
 def _nearest_true_summary(candidates: list[dict[str, Any]], true_params: dict[str, float], true_velocity: float) -> dict[str, Any]:
@@ -146,9 +120,13 @@ def _nearest_true_summary(candidates: list[dict[str, Any]], true_params: dict[st
             (true_params["center_x"], true_params["center_z"]),
             (float(c["center_x"]), float(c["center_z"])),
         )
-        rdist = abs(float(c.get("radius", true_params["radius"])) - float(true_params["radius"]))
-        vdist = 0.05 * abs(float(c.get("anomaly_velocity", true_velocity)) - float(true_velocity))
-        return cdist + rdist + vdist
+        if "radius" in true_params:
+            cdist += abs(c["radius"] - true_params["radius"])
+        else:
+            cdist += abs(c["radius_x"] - true_params["radius_x"])
+            cdist += abs(c["radius_z"] - true_params["radius_z"])
+            cdist += abs((c["angle_degrees"] - true_params["angle_degrees"] + 90.0) % 180.0 - 90.0) / 180.0
+        return cdist + 0.05 * abs(c["anomaly_velocity"] - true_velocity)
 
     nearest = min(candidates, key=distance)
     rank = 1 + next(i for i, c in enumerate(ranked) if c is nearest)
@@ -182,10 +160,9 @@ def _level_summary(
     *,
     level: int,
     stage: str,
-    xs: np.ndarray,
-    zs: np.ndarray,
-    shape_axes: dict[str, Sequence[float]],
-    velocities: Sequence[float],
+    xs: Sequence[float] | np.ndarray,
+    zs: Sequence[float] | np.ndarray,
+    axes: dict[str, Sequence[float]],
     margin: float,
     records_by_cell: list[list[dict[str, Any] | None]],
     level_records: list[dict[str, Any]],
@@ -206,8 +183,7 @@ def _level_summary(
         "grid_size_z": int(len(zs)),
         "xs": [float(v) for v in xs],
         "zs": [float(v) for v in zs],
-        **{name: [float(v) for v in axis] for name, axis in shape_axes.items()},
-        "anomaly_velocities": [float(v) for v in velocities],
+        **{_AXIS_NAMES[name]: list(axis) for name, axis in axes.items()},
         "margin": float(margin),
         "mismatch_map": mismatch_map,
         "best_parameter_map": records_by_cell,
@@ -230,6 +206,235 @@ def _background(
             "Check shot_mode and source geometry."
         )
     return traces
+
+
+# Preserve the on-disk names of the parameter axes.
+_AXIS_NAMES = {"radius": "radii", "radius_x": "radius_x_values", "radius_z": "radius_z_values",
+               "angle_degrees": "angle_values", "anomaly_velocity": "anomaly_velocities"}
+
+
+class _GridSearch:
+    """One survey, trace cache and candidate budget shared by all search levels."""
+
+    def __init__(self, world, run, *, backend, quiet, shot_mode, mismatch_mode, metric,
+                 time_min, time_max, normalize_traces, max_candidates, candidate_grid_size, refine_levels):
+        if candidate_grid_size < 2:
+            raise ValidationError("candidate_grid_size must be at least 2.")
+        if max_candidates is not None and max_candidates < 1:
+            raise ValidationError("max_candidates must be positive when supplied.")
+        if refine_levels < 0:
+            raise ValidationError("refine_levels must be non-negative.")
+        mode = mismatch_mode.lower()
+        if mode not in {"raw", "differential"}:
+            raise ValidationError("mismatch_mode must be 'raw' or 'differential'.")
+
+        self.world = world
+        self.circle = anomaly_kind(world) == "circle"
+        self.grid_size = candidate_grid_size
+        self.refine_levels = int(refine_levels)
+        self.limit = None if max_candidates is None else int(max_candidates)
+        self.quiet = quiet
+        self.records: list[dict[str, Any]] = []
+        self.levels: list[dict[str, Any]] = []
+        self.cache: dict[tuple[float, ...], np.ndarray] = {}
+        self.batch: CircleWorkload | None = None
+        self.prior: dict[str, tuple[float, float]] = {}
+        self.stopped = False
+
+        self.observed, used_mode = observed_traces(run, shot_mode)
+        self.time = np.asarray(run["time"], dtype=np.float32)
+        self.objective = dict(mismatch_mode=mode, metric=metric.lower(), time_min=time_min, time_max=time_max,
+                              normalize_traces=bool(normalize_traces), shot_mode=used_mode,
+                              background_subtracted=mode == "differential")
+        self.engine = ForwardTraceEngine(world, shot_mode=used_mode, save_wavefield=False, quiet=quiet, backend=backend)
+        self.background = _background(self.engine, world, mode, self.observed)
+        self.target = self.observed if self.background is None else self.observed - self.background
+
+    def _score(self, params, metric):
+        if self.batch is not None:
+            return self.batch.next_score()
+
+        # A repeated model can be scored with a different metric in a later stage.
+        key = tuple(round(v, 8) for v in params.values())
+        if key not in self.cache:
+            build = world_with_circle_candidate if self.circle else world_with_ellipse_candidate
+            speed = velocity_model_from_world(build(self.world, **params))
+            traces = self.engine.run(speed).receiver_traces
+            if traces.shape != self.observed.shape:
+                raise ValidationError(f"Candidate traces shape {traces.shape} does not match observed shape {self.observed.shape}.")
+            self.cache[key] = traces if self.background is None else traces - self.background
+
+        data = trace_mismatch(self.target, self.cache[key], metric=metric, time=self.time,
+                              time_min=self.objective["time_min"], time_max=self.objective["time_max"],
+                              normalize_traces=self.objective["normalize_traces"])
+        penalty = 0.0
+        for name, (reference, weight) in self.prior.items():
+            if weight:
+                scale = max(abs(reference), 1.0e-12)
+                penalty += weight * ((params[name] - reference) / scale) ** 2
+        return data, penalty, float(data) + penalty
+
+    def evaluate(self, grid, axes, *, level, stage, metric, note, center_rank=None):
+        xs, zs, margin = grid
+        cells = [[None for _ in xs] for _ in zs]
+        start = len(self.records)
+        ranking = None
+        if self.batch is not None:
+            ranking = self.batch.submit(xs, zs, axes["radius"], axes["anomaly_velocity"], metric)
+
+        # Match the native grid traversal exactly, including stable ties and partial levels.
+        for (iz, z), (ix, x), *values in product(enumerate(zs), enumerate(xs), *axes.values()):
+            if self.limit is not None and len(self.records) >= self.limit:
+                self.stopped = True
+                break
+            params = dict(center_x=float(x), center_z=float(z))
+            params.update(zip(axes, values))
+            data, penalty, mismatch = self._score(params, metric)
+            record = dict(level=level, stage=stage, index_x=ix, index_z=iz, **params,
+                          metric=metric, data_mismatch=float(data), mismatch=float(mismatch))
+            if self.circle:
+                record["prior_penalty"] = float(penalty)
+            else:
+                record["kind"] = "ellipse"
+            if center_rank is not None:
+                record["center_rank"] = center_rank
+            self.records.append(record)
+            if cells[iz][ix] is None or mismatch < cells[iz][ix]["mismatch"]:
+                cells[iz][ix] = record
+            if not self.quiet:
+                model = " ".join(f"{name}={value:.4g}" for name, value in params.items())
+                print(f"{stage} candidate {len(self.records)}/{self.limit or '?'}: {model} metric={metric} mismatch={mismatch:.6g}")
+
+        records = self.records[start:]
+        summary = _level_summary(
+            level=level, stage=stage, xs=xs, zs=zs, margin=margin, records_by_cell=cells,
+            axes=axes, level_records=records, notes=[note],
+        )
+        if ranking is not None and len(ranking):
+            summary["best_candidate"] = records[int(ranking[0])]
+        self.levels.append(summary)
+        return records
+
+    def joint(self, axes, margin):
+        grid = candidate_axes(self.world, self.grid_size, margin=margin)
+        for level in range(self.refine_levels + 1):
+            stage = "joint" if self.circle else ("ellipse-refine" if level else "ellipse")
+            self.evaluate(grid, axes, level=level, stage=stage, metric=self.objective["metric"],
+                          note="Joint grid search over the selected axes.")
+            if self.stopped or level == self.refine_levels:
+                break
+            best = self.levels[-1]["best_candidate"]
+            xs, zs, _ = grid
+            grid = _candidate_grid_around(
+                self.world, grid_size=self.grid_size, margin=margin,
+                center_x=best["center_x"], center_z=best["center_z"],
+                span_x=abs(float(xs[1] - xs[0])), span_z=abs(float(zs[1] - zs[0])),
+            )
+
+    def result(self, run_path, run, out_path, axes, search, true_params, *, preferred=None):
+        best = select_best_candidate(preferred or self.records)
+        hidden = is_blind_public_world(self.world)
+        nearest, truth = {}, None
+        if not hidden:
+            medium = self.world["medium"]
+            velocity = float(medium.get("anomaly_velocity", medium["background_velocity"]))
+            nearest = _nearest_true_summary(self.records, true_params, velocity)
+            truth = dict(true_params, anomaly_velocity=velocity)
+
+        final = self.levels[-1]
+        unique = self.batch.stats["unique"] if self.batch is not None else len(self.cache)
+        background = int(self.background is not None)
+        parameters = {_AXIS_NAMES[k]: v for k, v in axes.items()}
+        grid = dict(grid_size=self.grid_size, xs=final["xs"], zs=final["zs"], margin=final["margin"],
+                    evaluated_candidates=len(self.records), unique_forward_candidates=unique,
+                    forward_runs=unique + background, background_forward_runs=background,
+                    refine_levels=self.refine_levels, **parameters)
+        result = {
+            **base_metadata(),
+            "backend": getattr(self.engine, "backend", "unknown"),
+            "observation_backend": backend_from_run(run),
+            "method": "grid-search" if self.circle else "ellipse-grid-search",
+            "run_path": str(run_path),
+            "world_name": self.world.get("name", "unknown"),
+            "world": self.world,
+            "objective": self.objective,
+            "search": {**search, **parameters},
+            "true_center": truth,
+            "answer_hidden": hidden,
+            "candidate_grid": grid,
+            "search_levels": self.levels,
+            "mismatch_map": final["mismatch_map"],
+            "candidates": self.records,
+            "best_candidate": best,
+            "best_mismatch": best["mismatch"],
+            "nearest_true_candidate": nearest,
+            "uncertainty": candidate_probabilities({"candidates": self.records}),
+            "notes": ["The mismatch map shows the final search level."],
+        }
+        if self.circle:
+            grid["possible_candidates_per_joint_level"] = self.grid_size**2 * len(axes["radius"]) * len(axes["anomaly_velocity"])
+        else:
+            result["target_kind"] = "ellipse"
+        if self.batch is not None:
+            result["workload"] = self.batch.stats
+        result["score"] = score_reconstruction(self.world, result)
+        if out_path is not None:
+            save_json(result, out_path)
+        return result
+
+
+def _staged_search(search, axes, margin, radius, velocity, top_k, final_k):
+    """Refine centres first, then parameters at fixed centres, then the best full models."""
+    grid = candidate_axes(search.world, search.grid_size, margin=margin)
+    xs, zs, _ = grid
+    dx, dz = abs(float(xs[1] - xs[0])), abs(float(zs[1] - zs[0]))
+    divisions = search.grid_size - 1
+    fixed = dict(radius=[radius], anomaly_velocity=[velocity])
+    pool = search.evaluate(grid, fixed, level=0, stage="coarse-center", metric=search.objective["center_metric"],
+                           note="Center-only pass with nominal radius and velocity.")
+    span_x, span_z = dx, dz
+    for level in range(1, search.refine_levels + 1):
+        if search.stopped:
+            break
+        parents = _unique_top_centers(pool, top_k)
+        for rank, parent in enumerate(parents, 1):
+            grid = _candidate_grid_around(search.world, grid_size=search.grid_size, margin=margin,
+                                          center_x=parent["center_x"], center_z=parent["center_z"],
+                                          span_x=span_x, span_z=span_z)
+            pool.extend(search.evaluate(
+                grid, fixed, level=level, stage="topk-center-refine", metric=search.objective["center_metric"],
+                center_rank=rank, note=f"Local center refinement around parent rank {rank}.",
+            ))
+            if search.stopped:
+                break
+        span_x /= divisions
+        span_z /= divisions
+
+    preferred = []
+    for rank, parent in enumerate(_unique_top_centers(pool, top_k), 1):
+        if search.stopped:
+            break
+        grid = ([parent["center_x"]], [parent["center_z"]], margin)
+        preferred.extend(search.evaluate(
+            grid, axes, level=100, stage="topk-parameter", metric=search.objective["metric"],
+            center_rank=rank, note=f"Radius/velocity search at refined center rank {rank}.",
+        ))
+
+    if search.refine_levels and final_k:
+        for rank, parent in enumerate(sorted(preferred, key=lambda c: c["mismatch"])[:final_k], 1):
+            if search.stopped:
+                break
+            grid = _candidate_grid_around(
+                search.world, grid_size=search.grid_size, margin=margin,
+                center_x=parent["center_x"], center_z=parent["center_z"],
+                span_x=max(span_x, dx / divisions), span_z=max(span_z, dz / divisions),
+            )
+            fixed = dict(radius=[parent["radius"]], anomaly_velocity=[parent["anomaly_velocity"]])
+            preferred.extend(search.evaluate(
+                grid, fixed, level=200, stage="final-center-refine", metric=search.objective["final_metric"],
+                center_rank=rank, note="Final local center refinement at fixed radius and velocity.",
+            ))
+    return preferred
 
 
 def grid_search_circle(
@@ -274,12 +479,9 @@ def grid_search_circle(
     check_workload(backend, workload, batch_size, memory_mib, threads)
     run = load_run_npz(run_path)
     world = world_from_run(run)
-    answer_hidden = is_blind_public_world(world)
     if anomaly_kind(world) != "circle":
         raise UnsupportedWorldError("The grid-search inversion currently supports circle worlds only.")
 
-    observed, used_shot_mode = observed_traces(run, shot_mode)
-    time = np.asarray(run["time"], dtype=np.float32)
     true_params = circle_parameters(world)
     if true_params is None:
         raise UnsupportedWorldError("The observed run does not contain circle metadata.")
@@ -292,28 +494,17 @@ def grid_search_circle(
     )
     background_velocity = float(world["medium"]["background_velocity"])
 
-    radii = _as_positive_values(radius_values, label="radius_values")
-    velocities = _as_positive_values(anomaly_velocity_values, label="anomaly_velocity_values")
-    if radii is None:
-        radii = default_radius_values(reference_radius) if search_radius else [reference_radius]
-    if velocities is None:
-        velocities = default_velocity_values(background_velocity, reference_velocity) if search_velocity else [reference_velocity]
-    radii = _as_positive_values(radii, label="radius_values") or []
-    velocities = _as_positive_values(velocities, label="anomaly_velocity_values") or []
+    if radius_values is None:
+        radius_values_used = default_radius_values(reference_radius) if search_radius else [reference_radius]
+    else:
+        radius_values_used = radius_values
+    radii = _as_positive_values(radius_values_used, label="radius_values")
+    velocities = _velocities(anomaly_velocity_values, search_velocity, background_velocity, reference_velocity)
 
-    if candidate_grid_size < 2:
-        raise ValidationError("candidate_grid_size must be at least 2.")
-    if max_candidates is not None and max_candidates < 1:
-        raise ValidationError("max_candidates must be positive when supplied.")
-    if refine_levels < 0:
-        raise ValidationError("refine_levels must be non-negative.")
     if top_k_refine < 1:
         raise ValidationError("top_k_refine must be at least 1.")
     if final_refine_top_k < 0:
         raise ValidationError("final_refine_top_k must be non-negative.")
-    mismatch_mode = mismatch_mode.lower()
-    if mismatch_mode not in {"raw", "differential"}:
-        raise ValidationError("mismatch_mode must be 'raw' or 'differential'.")
     metric = metric.lower()
     center_metric = (center_metric or metric).lower()
     final_metric = (final_metric or metric).lower()
@@ -332,448 +523,46 @@ def grid_search_circle(
     else:
         used_strategy = search_strategy
 
-    engine = ForwardTraceEngine(world, shot_mode=used_shot_mode, save_wavefield=False, quiet=quiet, backend=backend)
-
-    margin = max(max(radii) * 1.10, 0.10 * min(float(world["grid"]["extent_x"]), float(world["grid"]["extent_z"])))
-    background_traces = _background(engine, world, mismatch_mode, observed)
-    background_forward_runs = int(background_traces is not None)
-    observed_target = observed
-    if workload is None and background_traces is not None:
-        observed_target = observed - background_traces
-    batch = None
+    search = _GridSearch(
+        world, run, backend=backend, quiet=quiet, shot_mode=shot_mode, mismatch_mode=mismatch_mode,
+        metric=metric, time_min=time_min, time_max=time_max, normalize_traces=normalize_traces,
+        max_candidates=max_candidates, candidate_grid_size=candidate_grid_size, refine_levels=refine_levels,
+    )
+    axes = dict(radius=radii, anomaly_velocity=velocities)
+    margin = max(max(radii) * 1.10, 0.10 * min(grid_extent(world)))
+    if parameter_prior == "reference":
+        search.prior = {
+            "radius": (reference_radius, float(radius_prior_weight)),
+            "anomaly_velocity": (reference_velocity, float(velocity_prior_weight)),
+        }
+    search.objective.update(
+        center_metric=center_metric, final_metric=final_metric, parameter_prior=parameter_prior,
+        radius_prior_weight=float(radius_prior_weight), velocity_prior_weight=float(velocity_prior_weight),
+        mismatch_includes_prior_penalty=any(weight > 0 for _, weight in search.prior.values()),
+    )
     if workload is not None:
-        batch = CircleWorkload(
-            engine, observed, background_traces, background_velocity, time, time_min, time_max,
+        search.batch = CircleWorkload(
+            search.engine, search.observed, search.background, background_velocity, search.time, time_min, time_max,
             strategy=workload, batch_size=batch_size, memory_mib=memory_mib, threads=threads,
             normalize=normalize_traces, max_candidates=max_candidates,
             reference_radius=reference_radius, reference_velocity=reference_velocity,
-            radius_weight=radius_prior_weight if parameter_prior == "reference" else 0.,
-            velocity_weight=velocity_prior_weight if parameter_prior == "reference" else 0.,
+            radius_weight=radius_prior_weight if search.prior else 0.,
+            velocity_weight=velocity_prior_weight if search.prior else 0.,
         )
-
-    candidate_records: list[dict[str, Any]] = []
-    search_levels: list[dict[str, Any]] = []
-    trace_cache: dict[tuple[float, float, float, float], np.ndarray] = {}
-    forward_candidate_runs = 0
-    scored_candidates = 0
-    stop = False
-
-    def evaluate_candidate(
-        *,
-        center_x: float,
-        center_z: float,
-        cand_radius: float,
-        cand_velocity: float,
-        level: int,
-        stage: str,
-        ix: int,
-        iz: int,
-        used_metric: str,
-        center_rank: int | None = None,
-    ) -> dict[str, Any] | None:
-        nonlocal forward_candidate_runs, scored_candidates, stop
-        if max_candidates is not None and scored_candidates >= int(max_candidates):
-            stop = True
-            return None
-        if batch is not None:
-            data_mismatch, prior_penalty, mismatch = batch.next_score()
-            forward_candidate_runs = batch.stats["unique"]
-        else:
-            key = _candidate_key(center_x, center_z, cand_radius, cand_velocity)
-            simulated_target = trace_cache.get(key)
-            if simulated_target is None:
-                candidate_world = world_with_circle_candidate(
-                    world,
-                    center_x=float(center_x),
-                    center_z=float(center_z),
-                    radius=float(cand_radius),
-                    anomaly_velocity=float(cand_velocity),
-                )
-                velocity_model = velocity_model_from_world(candidate_world)
-                simulated = engine.run(velocity_model).receiver_traces
-                if simulated.shape != observed.shape:
-                    raise ValidationError(f"Candidate traces shape {simulated.shape} does not match observed shape {observed.shape}.")
-                simulated_target = simulated - background_traces if background_traces is not None else simulated
-                trace_cache[key] = simulated_target
-                forward_candidate_runs += 1
-            data_mismatch = trace_mismatch(
-                observed_target,
-                simulated_target,
-                metric=used_metric,
-                time=time,
-                time_min=time_min,
-                time_max=time_max,
-                normalize_traces=normalize_traces,
-            )
-            prior_penalty = _parameter_penalty(
-                radius=float(cand_radius),
-                velocity=float(cand_velocity),
-                reference_radius=reference_radius,
-                reference_velocity=reference_velocity,
-                parameter_prior=parameter_prior,
-                radius_prior_weight=radius_prior_weight,
-                velocity_prior_weight=velocity_prior_weight,
-            )
-            mismatch = float(data_mismatch) + float(prior_penalty)
-        scored_candidates += 1
-        record = {
-            "level": int(level),
-            "stage": stage,
-            "index_x": int(ix),
-            "index_z": int(iz),
-            "center_x": float(center_x),
-            "center_z": float(center_z),
-            "radius": float(cand_radius),
-            "anomaly_velocity": float(cand_velocity),
-            "metric": used_metric,
-            "data_mismatch": float(data_mismatch),
-            "prior_penalty": float(prior_penalty),
-            "mismatch": mismatch,
-        }
-        if center_rank is not None:
-            record["center_rank"] = int(center_rank)
-        candidate_records.append(record)
-        if not quiet:
-            limit_text = "?" if max_candidates is None else str(max_candidates)
-            print(
-                f"{stage} candidate {scored_candidates}/{limit_text}: "
-                f"center=({float(center_x):.3f}, {float(center_z):.3f}) "
-                f"r={float(cand_radius):.3f} v={float(cand_velocity):.3f} "
-                f"metric={used_metric} mismatch={mismatch:.6g}"
-            )
-        return record
-
-    def evaluate_grid_level(
-        *,
-        level: int,
-        stage: str,
-        xs: np.ndarray,
-        zs: np.ndarray,
-        level_radii: Sequence[float],
-        level_velocities: Sequence[float],
-        level_metric: str,
-        used_margin: float,
-        center_rank: int | None = None,
-        notes: list[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        records_by_cell: list[list[dict[str, Any] | None]] = [[None for _ in range(len(xs))] for _ in range(len(zs))]
-        level_records: list[dict[str, Any]] = []
-        ranking = None
-        if batch is not None:
-            ranking = batch.submit(xs, zs, level_radii, level_velocities, level_metric)
-        for iz, z in enumerate(zs):
-            for ix, x in enumerate(xs):
-                center_best: dict[str, Any] | None = None
-                for cand_radius in level_radii:
-                    for cand_velocity in level_velocities:
-                        record = evaluate_candidate(
-                            center_x=float(x),
-                            center_z=float(z),
-                            cand_radius=float(cand_radius),
-                            cand_velocity=float(cand_velocity),
-                            level=level,
-                            stage=stage,
-                            ix=ix,
-                            iz=iz,
-                            used_metric=level_metric,
-                            center_rank=center_rank,
-                        )
-                        if record is None:
-                            break
-                        level_records.append(record)
-                        if center_best is None or float(record["mismatch"]) < float(center_best["mismatch"]):
-                            center_best = record
-                    if stop:
-                        break
-                records_by_cell[iz][ix] = center_best
-                if stop:
-                    break
-            if stop:
-                break
-        search_levels.append(
-            _level_summary(
-                level=level,
-                stage=stage,
-                xs=xs,
-                zs=zs,
-                shape_axes={"radii": level_radii},
-                velocities=level_velocities,
-                margin=used_margin,
-                records_by_cell=records_by_cell,
-                level_records=level_records,
-                notes=notes,
-            )
-        )
-        if ranking is not None and len(ranking):
-            search_levels[-1]["best_candidate"] = level_records[int(ranking[0])]
-        return level_records
-
+    preferred = None
     if used_strategy == "joint":
-        previous_best: dict[str, Any] | None = None
-        previous_dx: float | None = None
-        previous_dz: float | None = None
-        for level in range(int(refine_levels) + 1):
-            if level == 0 or previous_best is None or previous_dx is None or previous_dz is None:
-                xs, zs, used_margin = _candidate_grid_around(world, grid_size=candidate_grid_size, margin=margin)
-            else:
-                xs, zs, used_margin = _candidate_grid_around(
-                    world,
-                    grid_size=candidate_grid_size,
-                    margin=margin,
-                    center_x=float(previous_best["center_x"]),
-                    center_z=float(previous_best["center_z"]),
-                    span_x=previous_dx,
-                    span_z=previous_dz,
-                )
-            dx = abs(float(xs[1] - xs[0])) if len(xs) > 1 else previous_dx or 0.0
-            dz = abs(float(zs[1] - zs[0])) if len(zs) > 1 else previous_dz or 0.0
-            level_records = evaluate_grid_level(
-                level=level,
-                stage="joint",
-                xs=xs,
-                zs=zs,
-                level_radii=radii,
-                level_velocities=velocities,
-                level_metric=metric,
-                used_margin=used_margin,
-                notes=["Joint center/radius/velocity search retained as a diagnostic baseline."],
-            )
-            if level_records:
-                previous_best = search_levels[-1]["best_candidate"]
-                previous_dx = dx
-                previous_dz = dz
-            if stop:
-                break
+        search.joint(axes, margin)
     else:
-        xs, zs, used_margin = _candidate_grid_around(world, grid_size=candidate_grid_size, margin=margin)
-        dx0 = abs(float(xs[1] - xs[0])) if len(xs) > 1 else 0.0
-        dz0 = abs(float(zs[1] - zs[0])) if len(zs) > 1 else 0.0
-        center_records = evaluate_grid_level(
-            level=0,
-            stage="coarse-center",
-            xs=xs,
-            zs=zs,
-            level_radii=[reference_radius],
-            level_velocities=[reference_velocity],
-            level_metric=center_metric,
-            used_margin=used_margin,
-            notes=["Center-only pass with nominal radius and velocity."],
-        )
-        center_pool = list(center_records)
-        current_dx, current_dz = dx0, dz0
-
-        for refine in range(int(refine_levels)):
-            if stop:
-                break
-            parents = _unique_top_centers(center_pool, top_k_refine)
-            refined_records: list[dict[str, Any]] = []
-            for rank, parent in enumerate(parents, start=1):
-                local_xs, local_zs, local_margin = _candidate_grid_around(
-                    world,
-                    grid_size=candidate_grid_size,
-                    margin=margin,
-                    center_x=float(parent["center_x"]),
-                    center_z=float(parent["center_z"]),
-                    span_x=current_dx,
-                    span_z=current_dz,
-                )
-                local_records = evaluate_grid_level(
-                    level=1 + refine,
-                    stage="topk-center-refine",
-                    xs=local_xs,
-                    zs=local_zs,
-                    level_radii=[reference_radius],
-                    level_velocities=[reference_velocity],
-                    level_metric=center_metric,
-                    used_margin=local_margin,
-                    center_rank=rank,
-                    notes=[f"Local center refinement around top-K parent rank {rank} from the previous center pool."],
-                )
-                refined_records.extend(local_records)
-                if stop:
-                    break
-            if refined_records:
-                center_pool.extend(refined_records)
-                current_dx = current_dx / max(candidate_grid_size - 1, 1)
-                current_dz = current_dz / max(candidate_grid_size - 1, 1)
-
-        if not stop:
-            top_centers = _unique_top_centers(center_pool, top_k_refine)
-            parameter_records: list[dict[str, Any]] = []
-            for rank, center in enumerate(top_centers, start=1):
-                records_by_cell = [[None]]
-                local_records: list[dict[str, Any]] = []
-                if batch is not None:
-                    batch.submit([center["center_x"]], [center["center_z"]], radii, velocities, metric)
-                for cand_radius in radii:
-                    for cand_velocity in velocities:
-                        record = evaluate_candidate(
-                            center_x=float(center["center_x"]),
-                            center_z=float(center["center_z"]),
-                            cand_radius=float(cand_radius),
-                            cand_velocity=float(cand_velocity),
-                            level=100,
-                            stage="topk-parameter",
-                            ix=0,
-                            iz=0,
-                            used_metric=metric,
-                            center_rank=rank,
-                        )
-                        if record is None:
-                            break
-                        local_records.append(record)
-                        parameter_records.append(record)
-                        if records_by_cell[0][0] is None or float(record["mismatch"]) < float(records_by_cell[0][0]["mismatch"]):
-                            records_by_cell[0][0] = record
-                    if stop:
-                        break
-                search_levels.append(
-                    _level_summary(
-                        level=100,
-                        stage="topk-parameter",
-                        xs=np.asarray([float(center["center_x"])], dtype=np.float32),
-                        zs=np.asarray([float(center["center_z"])], dtype=np.float32),
-                        shape_axes={"radii": radii},
-                        velocities=velocities,
-                        margin=margin,
-                        records_by_cell=records_by_cell,
-                        level_records=local_records,
-                        notes=[f"Radius/velocity search at refined center rank {rank}."]
-                    )
-                )
-                if stop:
-                    break
-
-            if parameter_records and final_refine_top_k > 0 and refine_levels > 0 and not stop:
-                final_parents = sorted(parameter_records, key=lambda c: float(c["mismatch"]))[: int(final_refine_top_k)]
-                final_span_x = max(current_dx, dx0 / max(candidate_grid_size - 1, 1))
-                final_span_z = max(current_dz, dz0 / max(candidate_grid_size - 1, 1))
-                for rank, parent in enumerate(final_parents, start=1):
-                    final_xs, final_zs, final_margin = _candidate_grid_around(
-                        world,
-                        grid_size=candidate_grid_size,
-                        margin=margin,
-                        center_x=float(parent["center_x"]),
-                        center_z=float(parent["center_z"]),
-                        span_x=final_span_x,
-                        span_z=final_span_z,
-                    )
-                    evaluate_grid_level(
-                        level=200,
-                        stage="final-center-refine",
-                        xs=final_xs,
-                        zs=final_zs,
-                        level_radii=[float(parent["radius"])],
-                        level_velocities=[float(parent["anomaly_velocity"])],
-                        level_metric=final_metric,
-                        used_margin=final_margin,
-                        center_rank=rank,
-                        notes=["Final local center refinement using the best radius/velocity candidate."],
-                    )
-                    if stop:
-                        break
-
-    if not candidate_records:
-        raise ValidationError("No candidates were evaluated.")
-
-    if used_strategy == "staged" and axis_searching:
-        preferred = [r for r in candidate_records if r.get("stage") in {"topk-parameter", "final-center-refine"}]
-        best_pool = preferred or candidate_records
-    else:
-        best_pool = candidate_records
-    best = select_best_candidate(best_pool)
-
-    true_velocity = float(world["medium"].get("anomaly_velocity", background_velocity))
-    if answer_hidden:
-        score = hidden_answer_score()
-        nearest = {}
-        true_center_payload = None
-    else:
-        score = score_circle_reconstruction(
-            world,
-            predicted_center_x=float(best["center_x"]),
-            predicted_center_z=float(best["center_z"]),
-            predicted_radius=float(best["radius"]),
-            best_mismatch=float(best["mismatch"]),
-        )
-        nearest = _nearest_true_summary(candidate_records, true_params, true_velocity)
-        true_center_payload = {"center_x": float(true_params["center_x"]), "center_z": float(true_params["center_z"]), "radius": float(true_params["radius"]), "anomaly_velocity": true_velocity}
-    final_level = search_levels[-1]
-    uncertainty = candidate_probabilities({"candidates": candidate_records})
-
-    total_possible_per_joint_level = candidate_grid_size * candidate_grid_size * len(radii) * len(velocities)
-    reconstruction: dict[str, Any] = {
-        **base_metadata(),
-        "backend": getattr(engine, "backend", "unknown"),
-        "observation_backend": backend_from_run(run),
-        "method": "grid-search",
-        "run_path": str(run_path),
-        "world_name": world.get("name", "unknown"),
-        "world": world,
-        "objective": {
-            "mismatch_mode": mismatch_mode,
-            "metric": metric,
-            "center_metric": center_metric,
-            "final_metric": final_metric,
-            "time_min": None if time_min is None else float(time_min),
-            "time_max": None if time_max is None else float(time_max),
-            "normalize_traces": bool(normalize_traces),
-            "shot_mode": used_shot_mode,
-            "background_subtracted": bool(mismatch_mode == "differential"),
-            "parameter_prior": parameter_prior,
-            "radius_prior_weight": float(radius_prior_weight),
-            "velocity_prior_weight": float(velocity_prior_weight),
-            "mismatch_includes_prior_penalty": bool(parameter_prior != "none" and (radius_prior_weight > 0.0 or velocity_prior_weight > 0.0)),
-        },
-        "search": {
-            "search_strategy": used_strategy,
-            "requested_search_strategy": search_strategy,
-            "search_radius": bool(search_radius or (radius_values is not None)),
-            "search_velocity": bool(search_velocity or (anomaly_velocity_values is not None)),
-            "radii": [float(v) for v in radii],
-            "anomaly_velocities": [float(v) for v in velocities],
-            "top_k_refine": int(top_k_refine),
-            "final_refine_top_k": int(final_refine_top_k),
-            "staged_axis_search": bool(axis_searching and used_strategy == "staged"),
-        },
-        "true_center": true_center_payload,
-        "answer_hidden": bool(answer_hidden),
-        "candidate_grid": {
-            "grid_size": int(candidate_grid_size),
-            "xs": final_level["xs"],
-            "zs": final_level["zs"],
-            "radii": [float(v) for v in radii],
-            "anomaly_velocities": [float(v) for v in velocities],
-            "margin": float(final_level["margin"]),
-            "evaluated_candidates": int(scored_candidates),
-            "unique_forward_candidates": int(forward_candidate_runs),
-            "forward_runs": int(forward_candidate_runs + background_forward_runs),
-            "background_forward_runs": int(background_forward_runs),
-            "possible_candidates_per_joint_level": int(total_possible_per_joint_level),
-            "refine_levels": int(refine_levels),
-        },
-        "search_levels": search_levels,
-        "mismatch_map": final_level["mismatch_map"],
-        "candidates": candidate_records,
-        "best_candidate": best,
-        "best_mismatch": float(best["mismatch"]),
-        "nearest_true_candidate": nearest,
-        "uncertainty": uncertainty,
-        "score": score,
-        "notes": [
-            "Grid search assumes a circular anomaly.",
-            "Differential mode compares hidden-minus-background residual traces and is usually less fooled by direct arrivals.",
-            "Staged search localizes center first, searches radius/velocity around top candidates, and optionally refines center.",
-            "Joint strategy remains available for diagnosing impostor solutions.",
-            "The mismatch map is taken from the final displayed search level; inspect search_levels for the full multi-stage trajectory.",
-            "The optional sponge boundary is a simple damping layer, not a production PML.",
-        ],
-    }
-    if batch is not None:
-        reconstruction["workload"] = batch.stats
-    if out_path is not None:
-        save_json(reconstruction, out_path)
-    return reconstruction
+        preferred = _staged_search(search, axes, margin, reference_radius, reference_velocity,
+                                   int(top_k_refine), int(final_refine_top_k))
+    settings = dict(
+        search_strategy=used_strategy, requested_search_strategy=search_strategy,
+        search_radius=bool(search_radius or radius_values is not None),
+        search_velocity=bool(search_velocity or anomaly_velocity_values is not None),
+        top_k_refine=int(top_k_refine), final_refine_top_k=int(final_refine_top_k),
+        staged_axis_search=axis_searching and used_strategy == "staged",
+    )
+    return search.result(run_path, run, out_path, axes, settings, true_params, preferred=preferred)
 
 
 def default_axis_values(base_axis: float) -> list[float]:
@@ -786,53 +575,6 @@ def default_angle_values(base_angle_degrees: float) -> list[float]:
     """Return a tiny angle search axis around a reference ellipse orientation."""
     base = float(base_angle_degrees)
     return [base - 20.0, base, base + 20.0]
-
-
-def _ellipse_candidate_key(
-    center_x: float,
-    center_z: float,
-    radius_x: float,
-    radius_z: float,
-    angle_degrees: float,
-    velocity: float,
-) -> tuple[float, float, float, float, float, float]:
-    return (
-        round(float(center_x), 8),
-        round(float(center_z), 8),
-        round(float(radius_x), 8),
-        round(float(radius_z), 8),
-        round(float(angle_degrees), 8),
-        round(float(velocity), 8),
-    )
-
-
-def _nearest_true_ellipse_summary(candidates: list[dict[str, Any]], true_params: dict[str, float], true_velocity: float) -> dict[str, Any]:
-    if not candidates:
-        return {}
-    ranked = sorted(candidates, key=lambda c: float(c["mismatch"]))
-
-    def distance(c: dict[str, Any]) -> float:
-        cdist = center_error(
-            (true_params["center_x"], true_params["center_z"]),
-            (float(c["center_x"]), float(c["center_z"])),
-        )
-        rx = abs(float(c.get("radius_x", true_params["radius_x"])) - float(true_params["radius_x"]))
-        rz = abs(float(c.get("radius_z", true_params["radius_z"])) - float(true_params["radius_z"]))
-        angle = abs(((float(c.get("angle_degrees", true_params["angle_degrees"])) - float(true_params["angle_degrees"]) + 90.0) % 180.0) - 90.0) / 180.0
-        vdist = 0.05 * abs(float(c.get("anomaly_velocity", true_velocity)) - float(true_velocity))
-        return cdist + rx + rz + angle + vdist
-
-    nearest = min(candidates, key=distance)
-    rank = 1 + next(i for i, c in enumerate(ranked) if c is nearest)
-    return {
-        "candidate": nearest,
-        "rank_by_mismatch": int(rank),
-        "distance_to_true_candidate": float(distance(nearest)),
-        "center_distance_to_true": center_error(
-            (true_params["center_x"], true_params["center_z"]),
-            (float(nearest["center_x"]), float(nearest["center_z"])),
-        ),
-    }
 
 
 def grid_search_ellipse(
@@ -869,12 +611,9 @@ def grid_search_ellipse(
     """
     run = load_run_npz(run_path)
     world = world_from_run(run)
-    answer_hidden = is_blind_public_world(world)
     if anomaly_kind(world) != "ellipse":
         raise UnsupportedWorldError("ellipse-grid-search currently supports ellipse worlds only.")
 
-    observed, used_shot_mode = observed_traces(run, shot_mode)
-    time = np.asarray(run["time"], dtype=np.float32)
     true_params = ellipse_parameters(world)
     if true_params is None:
         raise UnsupportedWorldError("The observed run does not contain ellipse metadata.")
@@ -889,9 +628,8 @@ def grid_search_ellipse(
     )
     background_velocity = float(world["medium"]["background_velocity"])
 
-    rx_values = _as_positive_values(radius_x_values, label="radius_x_values")
-    rz_values = _as_positive_values(radius_z_values, label="radius_z_values")
-    velocities = _as_positive_values(anomaly_velocity_values, label="anomaly_velocity_values")
+    rx_values = radius_x_values
+    rz_values = radius_z_values
     if rx_values is None:
         rx_values = default_axis_values(reference_radius_x) if search_axes else [reference_radius_x]
     if rz_values is None:
@@ -902,274 +640,21 @@ def grid_search_ellipse(
         angles = sorted({round(float(v), 10) for v in angle_values})
         if not angles:
             raise ValidationError("angle_values cannot be empty.")
-    if velocities is None:
-        velocities = default_velocity_values(background_velocity, reference_velocity) if search_velocity else [reference_velocity]
-    rx_values = _as_positive_values(rx_values, label="radius_x_values") or []
-    rz_values = _as_positive_values(rz_values, label="radius_z_values") or []
-    velocities = _as_positive_values(velocities, label="anomaly_velocity_values") or []
-
-    if candidate_grid_size < 2:
-        raise ValidationError("candidate_grid_size must be at least 2.")
-    if max_candidates is not None and max_candidates < 1:
-        raise ValidationError("max_candidates must be positive when supplied.")
-    if refine_levels < 0:
-        raise ValidationError("refine_levels must be non-negative.")
-    mismatch_mode = mismatch_mode.lower()
-    if mismatch_mode not in {"raw", "differential"}:
-        raise ValidationError("mismatch_mode must be 'raw' or 'differential'.")
-    metric = metric.lower()
-
-    engine = ForwardTraceEngine(world, shot_mode=used_shot_mode, save_wavefield=False, quiet=quiet, backend=backend)
-    margin = max(max(rx_values + rz_values) * 1.15, 0.10 * min(float(world["grid"]["extent_x"]), float(world["grid"]["extent_z"])))
-
-    background_traces = _background(engine, world, mismatch_mode, observed)
-    background_forward_runs = int(background_traces is not None)
-    if background_traces is not None:
-        observed_target = observed - background_traces
-    else:
-        observed_target = observed
-
-    candidate_records: list[dict[str, Any]] = []
-    search_levels: list[dict[str, Any]] = []
-    trace_cache: dict[tuple[float, float, float, float, float, float], np.ndarray] = {}
-    forward_candidate_runs = 0
-    scored_candidates = 0
-    stop = False
-
-    def evaluate_candidate(
-        *,
-        center_x: float,
-        center_z: float,
-        cand_radius_x: float,
-        cand_radius_z: float,
-        cand_angle: float,
-        cand_velocity: float,
-        level: int,
-        stage: str,
-        ix: int,
-        iz: int,
-    ) -> dict[str, Any] | None:
-        nonlocal forward_candidate_runs, scored_candidates, stop
-        if max_candidates is not None and scored_candidates >= int(max_candidates):
-            stop = True
-            return None
-        key = _ellipse_candidate_key(center_x, center_z, cand_radius_x, cand_radius_z, cand_angle, cand_velocity)
-        simulated_target = trace_cache.get(key)
-        if simulated_target is None:
-            candidate_world = world_with_ellipse_candidate(
-                world,
-                center_x=float(center_x),
-                center_z=float(center_z),
-                radius_x=float(cand_radius_x),
-                radius_z=float(cand_radius_z),
-                angle_degrees=float(cand_angle),
-                anomaly_velocity=float(cand_velocity),
-            )
-            velocity_model = velocity_model_from_world(candidate_world)
-            simulated = engine.run(velocity_model).receiver_traces
-            if simulated.shape != observed.shape:
-                raise ValidationError(f"Candidate traces shape {simulated.shape} does not match observed shape {observed.shape}.")
-            simulated_target = simulated - background_traces if background_traces is not None else simulated
-            trace_cache[key] = simulated_target
-            forward_candidate_runs += 1
-        mismatch = trace_mismatch(
-            observed_target,
-            simulated_target,
-            metric=metric,
-            time=time,
-            time_min=time_min,
-            time_max=time_max,
-            normalize_traces=normalize_traces,
-        )
-        scored_candidates += 1
-        record = {
-            "kind": "ellipse",
-            "level": int(level),
-            "stage": stage,
-            "index_x": int(ix),
-            "index_z": int(iz),
-            "center_x": float(center_x),
-            "center_z": float(center_z),
-            "radius_x": float(cand_radius_x),
-            "radius_z": float(cand_radius_z),
-            "angle_degrees": float(cand_angle),
-            "anomaly_velocity": float(cand_velocity),
-            "metric": metric,
-            "data_mismatch": float(mismatch),
-            "mismatch": float(mismatch),
-        }
-        candidate_records.append(record)
-        if not quiet:
-            limit_text = "?" if max_candidates is None else str(max_candidates)
-            print(
-                f"ellipse candidate {scored_candidates}/{limit_text}: "
-                f"center=({float(center_x):.3f}, {float(center_z):.3f}) "
-                f"rx={float(cand_radius_x):.3f} rz={float(cand_radius_z):.3f} "
-                f"angle={float(cand_angle):.1f} v={float(cand_velocity):.3f} mismatch={mismatch:.6g}"
-            )
-        return record
-
-    previous_best: dict[str, Any] | None = None
-    previous_dx: float | None = None
-    previous_dz: float | None = None
-
-    for level in range(int(refine_levels) + 1):
-        if level == 0 or previous_best is None or previous_dx is None or previous_dz is None:
-            xs, zs, used_margin = _candidate_grid_around(world, grid_size=candidate_grid_size, margin=margin)
-        else:
-            xs, zs, used_margin = _candidate_grid_around(
-                world,
-                grid_size=candidate_grid_size,
-                margin=margin,
-                center_x=float(previous_best["center_x"]),
-                center_z=float(previous_best["center_z"]),
-                span_x=previous_dx,
-                span_z=previous_dz,
-            )
-        dx = abs(float(xs[1] - xs[0])) if len(xs) > 1 else previous_dx or 0.0
-        dz = abs(float(zs[1] - zs[0])) if len(zs) > 1 else previous_dz or 0.0
-        records_by_cell: list[list[dict[str, Any] | None]] = [[None for _ in range(len(xs))] for _ in range(len(zs))]
-        level_records: list[dict[str, Any]] = []
-        for iz, z in enumerate(zs):
-            for ix, x in enumerate(xs):
-                center_best: dict[str, Any] | None = None
-                for cand_rx in rx_values:
-                    for cand_rz in rz_values:
-                        for cand_angle in angles:
-                            for cand_velocity in velocities:
-                                record = evaluate_candidate(
-                                    center_x=float(x),
-                                    center_z=float(z),
-                                    cand_radius_x=float(cand_rx),
-                                    cand_radius_z=float(cand_rz),
-                                    cand_angle=float(cand_angle),
-                                    cand_velocity=float(cand_velocity),
-                                    level=level,
-                                    stage="ellipse" if level == 0 else "ellipse-refine",
-                                    ix=ix,
-                                    iz=iz,
-                                )
-                                if record is None:
-                                    break
-                                level_records.append(record)
-                                if center_best is None or float(record["mismatch"]) < float(center_best["mismatch"]):
-                                    center_best = record
-                            if stop:
-                                break
-                        if stop:
-                            break
-                    if stop:
-                        break
-                records_by_cell[iz][ix] = center_best
-                if stop:
-                    break
-            if stop:
-                break
-        search_levels.append(
-            _level_summary(
-                level=level,
-                stage="ellipse" if level == 0 else "ellipse-refine",
-                xs=xs,
-                zs=zs,
-                shape_axes={"radius_x_values": rx_values, "radius_z_values": rz_values, "angle_values": angles},
-                velocities=velocities,
-                margin=used_margin,
-                records_by_cell=records_by_cell,
-                level_records=level_records,
-                notes=["Ellipse grid search; by default only center is unknown."],
-            )
-        )
-        if level_records:
-            previous_best = select_best_candidate(level_records)
-            previous_dx = dx
-            previous_dz = dz
-        if stop:
-            break
-
-    if not candidate_records:
-        raise ValidationError("No ellipse candidates were evaluated.")
-
-    best = select_best_candidate(candidate_records)
-    true_velocity = float(world["medium"].get("anomaly_velocity", background_velocity))
-    if answer_hidden:
-        score = hidden_answer_score()
-        nearest = {}
-        true_center_payload = None
-    else:
-        score = score_ellipse_reconstruction(
-            world,
-            predicted_center_x=float(best["center_x"]),
-            predicted_center_z=float(best["center_z"]),
-            predicted_radius_x=float(best["radius_x"]),
-            predicted_radius_z=float(best["radius_z"]),
-            predicted_angle_degrees=float(best["angle_degrees"]),
-            predicted_anomaly_velocity=float(best["anomaly_velocity"]),
-            best_mismatch=float(best["mismatch"]),
-        )
-        nearest = _nearest_true_ellipse_summary(candidate_records, true_params, true_velocity)
-        true_center_payload = {"center_x": float(true_params["center_x"]), "center_z": float(true_params["center_z"]), "radius_x": float(true_params["radius_x"]), "radius_z": float(true_params["radius_z"]), "angle_degrees": float(true_params["angle_degrees"]), "anomaly_velocity": true_velocity}
-    final_level = search_levels[-1]
-    uncertainty = candidate_probabilities({"candidates": candidate_records})
-
-    reconstruction: dict[str, Any] = {
-        **base_metadata(),
-        "backend": getattr(engine, "backend", "unknown"),
-        "observation_backend": backend_from_run(run),
-        "method": "ellipse-grid-search",
-        "target_kind": "ellipse",
-        "run_path": str(run_path),
-        "world_name": world.get("name", "unknown"),
-        "world": world,
-        "objective": {
-            "mismatch_mode": mismatch_mode,
-            "metric": metric,
-            "time_min": None if time_min is None else float(time_min),
-            "time_max": None if time_max is None else float(time_max),
-            "normalize_traces": bool(normalize_traces),
-            "shot_mode": used_shot_mode,
-            "background_subtracted": bool(mismatch_mode == "differential"),
-        },
-        "search": {
-            "search_strategy": "ellipse-grid",
-            "search_axes": bool(search_axes or radius_x_values is not None or radius_z_values is not None),
-            "search_angle": bool(search_angle or angle_values is not None),
-            "search_velocity": bool(search_velocity or anomaly_velocity_values is not None),
-            "radius_x_values": [float(v) for v in rx_values],
-            "radius_z_values": [float(v) for v in rz_values],
-            "angle_values": [float(v) for v in angles],
-            "anomaly_velocities": [float(v) for v in velocities],
-        },
-        "true_center": true_center_payload,
-        "answer_hidden": bool(answer_hidden),
-        "candidate_grid": {
-            "grid_size": int(candidate_grid_size),
-            "xs": final_level["xs"],
-            "zs": final_level["zs"],
-            "radius_x_values": [float(v) for v in rx_values],
-            "radius_z_values": [float(v) for v in rz_values],
-            "angle_values": [float(v) for v in angles],
-            "anomaly_velocities": [float(v) for v in velocities],
-            "margin": float(final_level["margin"]),
-            "evaluated_candidates": int(scored_candidates),
-            "unique_forward_candidates": int(forward_candidate_runs),
-            "forward_runs": int(forward_candidate_runs + background_forward_runs),
-            "background_forward_runs": int(background_forward_runs),
-            "refine_levels": int(refine_levels),
-        },
-        "search_levels": search_levels,
-        "mismatch_map": final_level["mismatch_map"],
-        "candidates": candidate_records,
-        "best_candidate": best,
-        "best_mismatch": float(best["mismatch"]),
-        "nearest_true_candidate": nearest,
-        "uncertainty": uncertainty,
-        "score": score,
-        "notes": [
-            "ellipse-grid-search is the stable known-shape non-circle baseline.",
-            "The conservative default searches ellipse center while holding axes, angle, and velocity from metadata.",
-            "Optional axes/angle/velocity searches are provided for experiments, but can be ambiguous under sparse data.",
-        ],
-    }
-    if out_path is not None:
-        save_json(reconstruction, out_path)
-    return reconstruction
+    rx_values = _as_positive_values(rx_values, label="radius_x_values")
+    rz_values = _as_positive_values(rz_values, label="radius_z_values")
+    velocities = _velocities(anomaly_velocity_values, search_velocity, background_velocity, reference_velocity)
+    axes = dict(radius_x=rx_values, radius_z=rz_values, angle_degrees=angles, anomaly_velocity=velocities)
+    margin = max(max(rx_values + rz_values) * 1.15, 0.10 * min(grid_extent(world)))
+    search = _GridSearch(
+        world, run, backend=backend, quiet=quiet, shot_mode=shot_mode, mismatch_mode=mismatch_mode,
+        metric=metric, time_min=time_min, time_max=time_max, normalize_traces=normalize_traces,
+        max_candidates=max_candidates, candidate_grid_size=candidate_grid_size, refine_levels=refine_levels,
+    )
+    search.joint(axes, margin)
+    settings = dict(
+        search_strategy="ellipse-grid",
+        search_axes=bool(search_axes or radius_x_values is not None or radius_z_values is not None),
+        search_angle=bool(search_angle or angle_values is not None),
+        search_velocity=bool(search_velocity or anomaly_velocity_values is not None),
+    )
+    return search.result(run_path, run, out_path, axes, settings, true_params)

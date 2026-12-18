@@ -1,4 +1,4 @@
-#include <wavesleuth/acoustic.hpp>
+#include "forward_checks.hpp"
 
 #ifdef _OPENMP
 #include <cfenv>
@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <exception>
 #include <iostream>
 #include <limits>
@@ -18,64 +17,7 @@
 
 namespace {
 using namespace wavesleuth;
-
-struct Errors {
-    double l2{}, peak{};
-    int comparisons{};
-};
-
-// Regression budgets and their rationale are in docs/verification.md.
-template<class T>
-void compare(const ForwardResult<T>& reference, const ForwardResult<T>& result,
-             std::size_t nt, Errors& worst) {
-    const double budget = 4 * std::max<std::size_t>(16, nt - 2) * std::numeric_limits<T>::epsilon();
-    auto check = [&](const auto& a, const auto& b, const char* name) {
-        if (a.size() != b.size()) throw std::runtime_error(std::string(name) + " shape mismatch");
-        double sum = 0, peak = 0, error_sum = 0, error_peak = 0;
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            const double u = a[i], diff = b[i] - u;
-            if (!std::isfinite(u) || !std::isfinite(diff)) {
-                throw std::runtime_error(std::string(name) + " nonfinite value");
-            }
-            sum += u * u;
-            peak = std::max(peak, std::abs(u));
-            error_sum += diff * diff;
-            error_peak = std::max(error_peak, std::abs(diff));
-        }
-        if (error_sum > budget * budget * sum || error_peak > 2 * budget * peak) {
-            std::cerr << name << " error norm=" << std::sqrt(error_sum)
-                      << " reference norm=" << std::sqrt(sum)
-                      << " error peak=" << error_peak << " reference peak=" << peak << '\n';
-            throw std::runtime_error("CPU result exceeds reference tolerance");
-        }
-        if (sum > 0) worst.l2 = std::max(worst.l2, std::sqrt(error_sum / sum));
-        if (peak > 0) worst.peak = std::max(worst.peak, error_peak / peak);
-    };
-    check(reference.traces, result.traces, "traces");
-    check(reference.final_wavefield, result.final_wavefield, "final wavefield");
-    check(reference.snapshots, result.snapshots, "snapshots");
-    ++worst.comparisons;
-}
-
-template<class T>
-void identical(const ForwardResult<T>& a, const ForwardResult<T>& b, const char* message) {
-    auto same = [](const auto& x, const auto& y) {
-        return x.size() == y.size() &&
-               (x.empty() || std::memcmp(x.data(), y.data(), x.size() * sizeof(T)) == 0);
-    };
-    if (!same(a.traces, b.traces) || !same(a.final_wavefield, b.final_wavefield) ||
-        !same(a.snapshots, b.snapshots)) throw std::runtime_error(message);
-}
-
-template<class Exception, class F>
-void expect_error(F run) {
-    try {
-        run();
-    } catch (const Exception&) {
-        return;
-    }
-    throw std::runtime_error("Expected solver error was not raised");
-}
+using namespace wavesleuth::test;
 
 template<class T>
 void check_reuse(ForwardSolver<T>& solver, const std::vector<T>& model,
@@ -176,7 +118,7 @@ void check_nested(const ForwardConfig& cfg, const std::vector<T>& velocity) {
 #endif
 
 template<class T>
-void exercise(Trial trial, int order, Boundary boundary, Errors& worst) {
+void exercise(Trial trial, int order, Boundary boundary, Comparisons& worst) {
     const auto cfg = configuration(trial, order, boundary);
     std::vector<T> model(trial.shape.size(), T{1.5});
     if (!trial.near_limit) {
@@ -189,7 +131,7 @@ void exercise(Trial trial, int order, Boundary boundary, Errors& worst) {
     ForwardSolver<T>(cfg, Execution::reference).run(model, reference);
     ForwardSolver<T> optimized(cfg, Execution::optimized);
     optimized.run(model, serial);
-    compare(reference, serial, trial.nt, worst);
+    worst.compare(reference, serial, trial.nt);
     const bool reuse = trial.shape.nx == 35;  // Replay the odd rectangular case.
     if (reuse) check_reuse(optimized, model, serial);
 #ifdef _OPENMP
@@ -200,7 +142,7 @@ void exercise(Trial trial, int order, Boundary boundary, Errors& worst) {
     ForwardSolver<T> parallel(cfg, Execution::openmp);
     ForwardResult<T> single, team;
     parallel.run(model, single);
-    compare(reference, single, trial.nt, worst);
+    worst.compare(reference, single, trial.nt);
     for (int workers : {2, 4, 6}) {
         if (workers == 6 && trial.shape.nx != 5) continue;
         omp_set_num_threads(workers);
@@ -221,26 +163,6 @@ void exercise(Trial trial, int order, Boundary boundary, Errors& worst) {
     if (model != original) throw std::runtime_error("Solver modified borrowed velocity");
 }
 
-// Both failures are below the CFL limit. The only receiver is far from the overflow.
-template<class T>
-void check_overflow(Execution execution) {
-    const double dt = std::sqrt(static_cast<double>(std::numeric_limits<T>::max())) / 16;
-    const Scheme scheme{{{9, 9}, 48 * dt, 48 * dt}, dt, 2};
-    for (std::size_t count : {128, 80}) {
-        const std::size_t nt = count == 128 ? 3 : 4;
-        Acquisition sources{std::vector<Point>(count, {24 * dt, 24 * dt}), {{0, 0}}};
-        ForwardSolver<T> solver({scheme, nt, 1.5 / dt, sources, true}, execution);
-        const std::vector<T> safe(81, T{0.5}), large(81, T{1.5});
-        ForwardResult<T> expected, result;
-        solver.run(safe, expected);
-        const T centre = expected.final_wavefield.at(40);
-        if (!(centre > 0 && std::isfinite(centre))) throw std::runtime_error("Invalid overflow control");
-        expect_error<std::overflow_error>([&] { solver.run(large, result); });
-        solver.run(safe, result);
-        identical(expected, result, "Overflow corrupted the next invocation");
-    }
-}
-
 template<class T>
 void suite() {
     using enum ShotMode;
@@ -253,7 +175,7 @@ void suite() {
         {{67, 65}, 31, simultaneous, false},
         {{19, 19}, 241, simultaneous, true, true},
     };
-    Errors worst;
+    Comparisons worst;
     for (int order : {2, 4}) {
         for (auto boundary : {Boundary::zero_exterior, Boundary::dirichlet, Boundary::sponge}) {
             for (auto trial : trials) {
@@ -277,8 +199,8 @@ void suite() {
     const auto cfg = configuration(trials[0], 2, Boundary::zero_exterior);
     expect_error<std::invalid_argument>([&] { ForwardSolver<T> missing(cfg, Execution::openmp); });
 #endif
-    std::cout << "precision=" << sizeof(T) * 8 << " comparisons=" << worst.comparisons
-              << " worst_relative_L2=" << worst.l2 << " worst_relative_peak=" << worst.peak << '\n';
+    std::cout << "precision=" << sizeof(T) * 8 << '\n';
+    worst.report("reference");
 }
 }  // namespace
 

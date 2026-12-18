@@ -14,7 +14,12 @@ from typing import Any, Iterable
 
 import numpy as np
 
-from .backends import DEFAULT_BACKEND, ForwardConfig, require_forward_backend, summarize_backends
+from .backends import (
+    DEFAULT_BACKEND,
+    ForwardConfig,
+    require_forward_backend,
+    summarize_backends,
+)
 from .backends.native import require_native_forward
 from .change import baseline_mass
 from .exceptions import UnsupportedWorldError, ValidationError
@@ -35,7 +40,6 @@ from .visualization import (
 )
 from .world import (
     acquisition_preset,
-    make_default_world,
     make_demo_world,
     validate_world,
 )
@@ -79,29 +83,12 @@ def default_active_world(kind: str = "circle") -> dict[str, Any]:
     if kind not in SUPPORTED_ACTIVE_KINDS:
         raise UnsupportedWorldError(f"Active demo supports {SUPPORTED_ACTIVE_KINDS}, got {kind!r}.")
 
-    if kind == "circle":
-        world = make_demo_world()
-    else:
-        world = make_default_world("ellipse", acquisition="ring", name="active_ellipse_demo")
-
-    ring = acquisition_preset("ring")
+    world = make_demo_world(kind)
     world["name"] = f"active_{kind}_demo"
-    world["grid"].update({"nx": 52, "nz": 52, "extent_x": 1.0, "extent_z": 1.0})
-    world["simulation"].update(
-        {
-            "nt": 340,
-            "dt": 0.0015,
-            "space_order": 4,
-            "source_frequency": 18.0,
-            "shot_mode": "sequential",
-            "boundary": "sponge",
-            "sponge_width": 5,
-            "sponge_strength": 12.0,
-        }
-    )
+    world["simulation"]["nt"] = 340
     world["acquisition"] = {
         "sources": [{"x": 0.18, "z": 0.18}],
-        "receivers": [_copy_point(p) for p in ring["receivers"]],
+        "receivers": acquisition_preset("ring")["receivers"],
     }
     validate_world(world)
     return world
@@ -311,7 +298,6 @@ class SensitivityDesign:
 
     A gain and a small delay per shot are projected out. Candidate utilities
     measure posterior mean pairwise KL divergence on the retained subspace.
-    See docs/inversion.md for the derivation and limits of this design model.
     """
 
     def __init__(

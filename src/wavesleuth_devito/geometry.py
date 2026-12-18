@@ -21,15 +21,6 @@ def grid_extent(world: dict[str, Any]) -> tuple[float, float]:
     return float(grid["extent_x"]), float(grid["extent_z"])
 
 
-def grid_spacing(world: dict[str, Any]) -> tuple[float, float]:
-    """Return physical grid spacing `(dx, dz)`."""
-    nx, nz = grid_shape(world)
-    extent_x, extent_z = grid_extent(world)
-    if nx < 2 or nz < 2:
-        raise ValidationError("Grid dimensions must both be at least 2.")
-    return extent_x / float(nx - 1), extent_z / float(nz - 1)
-
-
 def coordinate_vectors(world: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     """Return 1D physical coordinate arrays for x and z."""
     nx, nz = grid_shape(world)
@@ -84,17 +75,6 @@ def check_points_inside_domain(world: dict[str, Any], points: np.ndarray, *, lab
             )
 
 
-def physical_to_grid_index(world: dict[str, Any], x: float, z: float) -> tuple[int, int]:
-    """Map physical coordinates to the nearest grid indices."""
-    nx, nz = grid_shape(world)
-    extent_x, extent_z = grid_extent(world)
-    if not (0.0 <= x <= extent_x and 0.0 <= z <= extent_z):
-        raise ValidationError(f"Point ({x}, {z}) lies outside the world domain.")
-    ix = int(round((x / extent_x) * (nx - 1))) if extent_x > 0 else 0
-    iz = int(round((z / extent_z) * (nz - 1))) if extent_z > 0 else 0
-    return max(0, min(nx - 1, ix)), max(0, min(nz - 1, iz))
-
-
 def candidate_axes(
     world: dict[str, Any],
     grid_size: int,
@@ -116,26 +96,3 @@ def candidate_axes(
     xs = np.linspace(margin, extent_x - margin, grid_size, dtype=np.float32)
     zs = np.linspace(margin, extent_z - margin, grid_size, dtype=np.float32)
     return xs, zs, margin
-
-
-def candidate_centers(
-    world: dict[str, Any],
-    grid_size: int,
-    *,
-    margin: float | None = None,
-) -> list[dict[str, float | int]]:
-    """Return candidate center dictionaries in row-major z/x order."""
-    xs, zs, used_margin = candidate_axes(world, grid_size, margin=margin)
-    centers: list[dict[str, float | int]] = []
-    for iz, z in enumerate(zs):
-        for ix, x in enumerate(xs):
-            centers.append(
-                {
-                    "index_x": ix,
-                    "index_z": iz,
-                    "center_x": float(x),
-                    "center_z": float(z),
-                    "margin": float(used_margin),
-                }
-            )
-    return centers

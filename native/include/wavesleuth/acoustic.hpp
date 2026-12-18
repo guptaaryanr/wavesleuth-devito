@@ -26,7 +26,6 @@ struct CudaStatus {
 
 namespace detail {
 template<class Real> class Device;
-struct CudaExperiment;
 template<class Real>
 struct Stencil {
     std::size_t indices[4];
@@ -107,7 +106,6 @@ private:
     friend class ForwardSolver<Real>;
     friend class CircleBatch<Real>;
     friend class FieldOperator<Real>;
-    friend struct detail::CudaExperiment;
     WaveStepper(Scheme scheme, Execution execution, bool shots);
     void stage_mass(std::span<const Real> velocity);
     template<int Order> void step(std::span<const Real> forcing);
@@ -132,7 +130,6 @@ public:
              bool sample_receivers = true);
 
 private:
-    friend struct detail::CudaExperiment;
     friend class CircleBatch<Real>;
     friend class FieldOperator<Real>;
     using Stencil = detail::Stencil<Real>;

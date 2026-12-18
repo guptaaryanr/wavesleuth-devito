@@ -37,7 +37,6 @@ def cases():
 
 
 def discrepancy(observed, target, *, double=False):
-    # Predefined scale and limits in docs/verification.md.
     np.testing.assert_equal(observed.shape, target.shape)
     delta = observed.astype(np.float64) - target.astype(np.float64)
     peak, norm = np.max(np.abs(target)), np.linalg.norm(target.astype(np.float64))

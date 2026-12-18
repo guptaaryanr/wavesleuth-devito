@@ -9,10 +9,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 from wavesleuth_native import Forward64
 
+from benchmarks import write
 from wavesleuth_devito.change import reconstruct_change
 from wavesleuth_devito.field import reconstruct_field
 
-from .field_reconstruction import limited_angles, simulate, survey, write
+from .field_reconstruction import limited_angles, simulate, survey
 
 BACKGROUND = 1.5
 ACTIVE = np.zeros((29, 29), bool)

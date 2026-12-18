@@ -9,11 +9,14 @@ from time import perf_counter
 
 import numpy as np
 
+from benchmarks import write
 from wavesleuth_devito.active import SensitivityDesign
 from wavesleuth_devito.monitoring.environment import anomaly, coordinates, region
-from wavesleuth_devito.monitoring.observations import NOMINAL_NOISE, Recorder, repeat_settings
-
-from . import write
+from wavesleuth_devito.monitoring.observations import (
+    NOMINAL_NOISE,
+    Recorder,
+    repeat_settings,
+)
 
 POOL = tuple((9., float(z)) for z in range(8, 33, 2))
 FIXED = (6, 2, 10)  # Depths 20, 12, 28 m.

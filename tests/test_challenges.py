@@ -9,7 +9,6 @@ from wavesleuth_devito.challenge import (
     make_challenge_world,
 )
 from wavesleuth_devito.io import save_json
-from wavesleuth_devito.world import make_demo_world
 
 
 def test_challenge_world_has_noise_config() -> None:
@@ -109,33 +108,8 @@ def test_staged_radius_velocity_challenge_metadata() -> None:
     assert settings["top_k_refine"] >= 1
 
 
-def test_leaderboard_backfills_velocity_error_from_reconstruction(tmp_path) -> None:
-    world = make_demo_world()
-    recon = {
-        "world": world,
-        "world_name": world["name"],
-        "true_center": {
-            "center_x": 0.55,
-            "center_z": 0.52,
-            "radius": 0.12,
-            "anomaly_velocity": 2.2,
-        },
-        "best_candidate": {
-            "center_x": 0.55,
-            "center_z": 0.52,
-            "radius": 0.12,
-            "anomaly_velocity": 2.41,
-            "mismatch": 0.1,
-        },
-        "score": {"supported": True, "iou": 1.0, "center_error": 0.0, "normalized_center_error": 0.0, "radius_error": 0.0},
-        "candidate_grid": {"forward_runs": 10},
-        "candidates": [
-            {"center_x": 0.55, "center_z": 0.52, "radius": 0.12, "anomaly_velocity": 2.41, "mismatch": 0.1}
-        ],
-        "search": {"search_strategy": "staged"},
-        "objective": {},
-        "notes": [],
-    }
+def test_leaderboard_backfills_velocity_error_from_reconstruction(tmp_path, staged_reconstruction) -> None:
+    recon = staged_reconstruction
     recon_path = tmp_path / "recon.json"
     save_json(recon, recon_path)
     summary = {

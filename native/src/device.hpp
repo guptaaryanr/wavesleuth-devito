@@ -3,20 +3,6 @@
 
 namespace wavesleuth::detail {
 
-// Benchmarks can request event timing and controlled launch variants.
-// Production propagation creates no events.
-struct CudaProfile {
-    std::size_t bytes{};
-    double allocation_ms{}, wait_ms{};
-    float upload_ms{}, reset_ms{}, steps_ms{}, download_ms{};
-    int registers{}, blocks_per_sm{}, shared_bytes{}, local_bytes{};
-};
-
-struct Launch {
-    unsigned z{16}, x{16};
-    bool transpose{}, tile{}, fuse{};
-};
-
 // The CPU library and callers never need CUDA headers. Each instance owns
 // its stream, persistent fields and any acquisition data.
 template<class T>
@@ -37,14 +23,6 @@ public:
     virtual void prepare(std::span<const T> velocity) = 0;
     virtual void run(std::span<const T> mass, ForwardResult<T>& result) = 0;
     virtual void differentiate(const FieldRequest<T>&, FieldResult<T>&) = 0;
-    virtual void measure(Launch launch, CudaProfile& profile) = 0;
-};
-
-struct CudaExperiment {
-    template<class T>
-    static void measure(ForwardSolver<T>& solver, Launch launch, CudaProfile& profile) {
-        solver.stepper_.device_->measure(launch, profile);
-    }
 };
 
 }  // namespace wavesleuth::detail

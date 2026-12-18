@@ -4,7 +4,6 @@
 #include "cuda_resources.cuh"
 
 #include <algorithm>
-#include <chrono>
 #include <cfloat>
 #include <cmath>
 #include <limits>
@@ -21,34 +20,11 @@ using cuda_detail::Stream;
 
 using std::size_t;
 using detail::Stencil;
-using Clock = std::chrono::steady_clock;
-
-double elapsed(Clock::time_point start) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-}
-
 struct Event {
     cudaEvent_t value{};
     Event() { check(cudaEventCreate(&value), "create timing event"); }
     ~Event() { cudaEventDestroy(value); }
     Event(const Event&) = delete;
-};
-
-struct Timing {
-    Event point[5];
-    detail::CudaProfile& profile;
-    explicit Timing(detail::CudaProfile& report) : profile(report) {}
-    void mark(int i, cudaStream_t stream) {
-        check(cudaEventRecord(point[i].value, stream), "record timing event");
-    }
-    void report() const {
-        int i = 0;
-        for (float* duration : {&profile.upload_ms, &profile.reset_ms, &profile.steps_ms,
-                                &profile.download_ms}) {
-            check(cudaEventElapsedTime(duration, point[i].value, point[i+1].value), "time stream");
-            ++i;
-        }
-    }
 };
 
 // Bind each workspace to its construction device, even when another Python
@@ -120,41 +96,19 @@ __device__ T difference(const T* u, size_t i, size_t n, size_t stride, bool wall
 __device__ inline float product_rn(float a, float b) { return __fmul_rn(a, b); }
 __device__ inline double product_rn(double a, double b) { return __dmul_rn(a, b); }
 
-template<int Order, class T, bool Tiled, bool Transposed>
-__device__ __forceinline__ void advance_tile(Parameters<T> p, const T* __restrict__ current,
-                                             T* __restrict__ old, const T* forcing,
-                                             const T* previous = nullptr) {
-    constexpr unsigned radius = Order / 2;
-    const unsigned tz = Transposed ? threadIdx.y : threadIdx.x;
-    const unsigned tx = Transposed ? threadIdx.x : threadIdx.y;
-    const unsigned bz = Transposed ? blockDim.y : blockDim.x;
-    const unsigned bx = Transposed ? blockDim.x : blockDim.y;
-    const size_t z0 = size_t(blockIdx.x) * bz;
-    const size_t z = z0 + tz;
-    extern __shared__ double shared[];
-    T* tile = reinterpret_cast<T*>(shared);
-    const unsigned pitch = bz + 2 * radius;
-    for (size_t x0 = size_t(blockIdx.y) * bx; x0 < p.nx; x0 += size_t(bx) * gridDim.y) {
-        if constexpr (Tiled) {
-            // Even inactive lanes load halo values and reach both barriers.
-            // Finish reading the previous tile before reusing it on tall grids.
-            if (x0 != size_t(blockIdx.y) * bx) __syncthreads();
-            for (unsigned row = tx; row < bx + 2 * radius; row += bx) {
-                const size_t gx = x0 + row - radius;
-                for (unsigned col = tz; col < pitch; col += bz) {
-                    const size_t gz = z0 + col - radius;
-                    tile[row * pitch + col] = gx < p.nx && gz < p.nz
-                        ? current[gx * p.nz + gz] : T{0};
-                }
-            }
-            __syncthreads();
-        }
-        const size_t x = x0 + tx;
-        if (x >= p.nx || z >= p.nz) continue;
+template<int Order, class T>
+__device__ __forceinline__ void advance_plane(Parameters<T> p, const T* __restrict__ current,
+                                              T* __restrict__ old, const T* forcing,
+                                              const T* previous = nullptr) {
+    const size_t z = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (z >= p.nz) return;
+    // The y dimension of the launch grid is capped at 65,535 blocks.
+    for (size_t x = size_t(blockIdx.y) * blockDim.y + threadIdx.y; x < p.nx;
+         x += size_t(blockDim.y) * gridDim.y) {
         if (p.fixed(x, z)) continue;
         const size_t i = x * p.nz + z;
-        const T* u = Tiled ? tile + (tx + radius) * pitch + tz + radius : current + i;
-        const T lap = p.ix2 * difference<Order>(u, x, p.nx, Tiled ? pitch : p.nz, p.wall)
+        const T* u = current + i;
+        const T lap = p.ix2 * difference<Order>(u, x, p.nx, p.nz, p.wall)
                     + product_rn(p.iz2, difference<Order>(u, z, p.nz, 1, p.wall));
         const T rhs = forcing ? lap + forcing[i] : lap;
         const T m = p.mass[i];
@@ -166,10 +120,10 @@ __device__ __forceinline__ void advance_tile(Parameters<T> p, const T* __restric
     }
 }
 
-template<int Order, class T, bool Tiled = false, bool Transposed = false>
+template<int Order, class T>
 __global__ void propagate(Parameters<T> p, const T* __restrict__ current,
                           T* __restrict__ old, const T* forcing) {
-    advance_tile<Order, T, Tiled, Transposed>(p, current, old, forcing);
+    advance_plane<Order, T>(p, current, old, forcing);
 }
 
 // One ordered sparse writer handles coincident sources without floating atomics.
@@ -234,47 +188,29 @@ class Workspace final : public detail::Device<T> {
     Parameters<T> p_;
     Stability cfl_;
     int order_;
-    detail::Launch launch_;
-    std::unique_ptr<Timing> timing_;
-    double allocation_ms_{};
+    bool optimized_;
     size_t gathers_{};
     T *current_{}, *old_{};
     bool resident_{false};
 
-    auto kernel() const {
-        if (launch_.tile) return order_ == 2 ? propagate<2,T,true> : propagate<4,T,true>;
-        if (launch_.transpose)
-            return order_ == 2 ? propagate<2,T,false,true> : propagate<4,T,false,true>;
-        return order_ == 2 ? propagate<2,T> : propagate<4,T>;
-    }
-
-    unsigned shared_bytes() const {
-        return launch_.tile ? (launch_.z + order_) * (launch_.x + order_) * sizeof(T) : 0;
-    }
-
     void launch(const T* forcing = nullptr) {
-        const auto [z, x, transpose, tile, fuse] = launch_;
-        const dim3 block = transpose ? dim3(x, z) : dim3(z, x);
-        const dim3 grid((p_.nz + z - 1) / z,
-                        std::min<size_t>(65535, (p_.nx + x - 1) / x));
-        const auto stream = buffers_->stream.handle;
-        const auto step = kernel();
-        step<<<grid, block, shared_bytes(), stream>>>(p_, current_, old_, forcing);
+        const dim3 block = optimized_ ? dim3(32, 8) : dim3(16, 16);
+        const dim3 grid((p_.nz + block.x - 1) / block.x,
+                        std::min<size_t>(65535, (p_.nx + block.y - 1) / block.y));
+        const auto step = order_ == 2 ? propagate<2,T> : propagate<4,T>;
+        step<<<grid, block, 0, buffers_->stream.handle>>>(p_, current_, old_, forcing);
         check(cudaGetLastError(), "launch propagation");
         std::swap(current_, old_);
     }
 
 public:
     Workspace(Scheme scheme, Execution execution, std::span<const T> damping, T ix2, T iz2, T k2)
-        : order_(scheme.space_order) {
-        if (execution == Execution::cuda) launch_ = {32, 8, false, false, true};
+        : order_(scheme.space_order), optimized_(execution == Execution::cuda) {
         check(cudaGetDevice(&id_), "select device");
         buffers_ = std::make_unique<Storage<T>>();
         auto& b = *buffers_;
-        const auto start = Clock::now();
         for (auto* field : {&b.a, &b.b, &b.mass, &b.damping}) field->allocate(damping.size());
         b.error.allocate(1);
-        allocation_ms_ = elapsed(start);
         old_ = b.a.data;
         current_ = b.b.data;
         p_ = {scheme.grid.shape.nx, scheme.grid.shape.nz, ix2, iz2, k2, static_cast<T>(scheme.dt),
@@ -292,7 +228,6 @@ public:
         int previous{};
         const bool restore = cudaGetDevice(&previous) == cudaSuccess && previous != id_;
         if (restore) cudaSetDevice(id_);
-        timing_.reset();
         buffers_.reset();
         if (restore) cudaSetDevice(previous);
     }
@@ -331,36 +266,16 @@ public:
                    std::span<const T> wavelet, size_t gathers, size_t snapshot_values) override {
         auto& b = *buffers_;
         gathers_ = gathers;
-        const auto start = Clock::now();
         b.sources.allocate(sources.size());
         b.receivers.allocate(receivers.size());
         b.wavelet.allocate(wavelet.size());
         b.traces.allocate(gathers * wavelet.size() * receivers.size());
         b.snapshots.allocate(snapshot_values);
-        allocation_ms_ += elapsed(start);
         Pending upload{b.stream.handle};
         b.sources.upload(sources, upload.stream);
         b.receivers.upload(receivers, upload.stream);
         b.wavelet.upload(wavelet, upload.stream);
         upload.finish();
-    }
-
-    void measure(detail::Launch choice, detail::CudaProfile& report) override {
-        SelectDevice select(id_);
-        launch_ = choice;
-        timing_ = std::make_unique<Timing>(report);
-        const auto& b = *buffers_;
-        report.bytes = sizeof(T) * (4 * b.mass.size + b.wavelet.size + b.traces.size + b.snapshots.size)
-                     + sizeof(Stencil<T>) * (b.sources.size + b.receivers.size) + sizeof(int);
-        report.allocation_ms = allocation_ms_;
-        const auto step = kernel();
-        cudaFuncAttributes info{};
-        check(cudaFuncGetAttributes(&info, step), "query kernel resources");
-        report.registers = info.numRegs;
-        report.local_bytes = info.localSizeBytes;
-        report.shared_bytes = shared_bytes();
-        check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&report.blocks_per_sm, step,
-              choice.x * choice.z, shared_bytes()), "query occupancy");
     }
 
     void prepare(std::span<const T> velocity) override {
@@ -369,9 +284,7 @@ public:
         const auto s = b.stream.handle;
         int bad{};
         Pending work{s};
-        if (timing_) timing_->mark(0, s);
         b.mass.upload(velocity, s);
-        if (timing_) timing_->mark(1, s);
         b.error.clear(s);
         material<<<(b.mass.size + 255) / 256, 256, 0, s>>>(b.mass.data, p_, cfl_);
         check(cudaGetLastError(), "launch material validation");
@@ -392,9 +305,7 @@ public:
         Pending work{s};
         // Optimised runs already validated the material on this stream.
         if (!mass.empty()) {
-            if (timing_) timing_->mark(0, s);
             b.mass.upload(mass, s);
-            if (timing_) timing_->mark(1, s);
             b.error.clear(s);
         }
         const auto bytes = b.mass.size * sizeof(T);
@@ -403,12 +314,11 @@ public:
         for (size_t shot = 0; shot < gathers_; ++shot) {
             b.a.clear(s);
             b.b.clear(s);
-            if (timing_ && !shot) timing_->mark(2, s);
             const bool save = b.snapshots.size && shot + 1 == gathers_;
             for (size_t n = 1; n + 1 < nt; ++n) {
                 launch();
                 auto* row = b.traces.data + (shot * nt + n) * nr;
-                if (launch_.fuse && nr) {
+                if (optimized_ && nr) {
                     acquire<<<1, 128, 0, s>>>(p_, current_, b.sources.data + shot, count,
                                             b.wavelet.data, n, b.receivers.data, nr, row);
                     check(cudaGetLastError(), "launch acquisition");
@@ -427,7 +337,6 @@ public:
                 }
             }
         }
-        if (timing_) timing_->mark(3, s);
         if (nr) b.traces.download(result.traces, s);
         if (b.snapshots.size) {
             b.snapshots.download(result.snapshots, s);
@@ -435,15 +344,7 @@ public:
                                   cudaMemcpyDeviceToHost, s), "download last field");
         }
         b.error.download({&bad, 1}, s);
-        if (timing_) {
-            timing_->mark(4, s);
-            const auto start = Clock::now();
-            work.finish();
-            timing_->profile.wait_ms = elapsed(start);
-            timing_->report();
-        } else {
-            work.finish();
-        }
+        work.finish();
         if (bad) throw std::overflow_error("Nonfinite CUDA wavefield or acquisition");
     }
 };

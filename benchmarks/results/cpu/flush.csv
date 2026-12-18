@@ -1,3 +1,0 @@
-case,precision,n,nt,receivers,steps,pairs,setup_us,setup_calls,setup_bytes,first_ms,first_calls,first_bytes,warm_calls,warm_bytes,peak_rss_kib,sampled_ms,q1_ms,q3_ms,bare_ms,delta_ms,delta_q1_ms,delta_q3_ms,us_per_step,steps_per_s,mupdates_per_s,trace_l2,fp_mode
-small,float,52,360,10,1074,16,10.2005,10,56352,16.290673,1,43200,0,0,3836,17.8352735,16.1812645,19.6809745,17.629712,0.1555015,-1.156546,1.8535465,16.6063999,60217.7477,162.82879,0.000192019544,daz_ftz
-small,double,52,360,10,1074,16,11.3945,10,112080,17.711137,1,86400,0,0,3940,17.6937195,17.2599095,19.560169,18.60184,-0.3819815,-1.132752,0.5651705,16.4745992,60699.5041,164.131459,0.000192019545,daz_ftz

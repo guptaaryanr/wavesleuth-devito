@@ -23,7 +23,7 @@ __global__ void step_jobs(Parameters<T> p, const T* current, T* old, size_t gath
     const auto job = first + blockIdx.z;
     const auto nodes = p.nx * p.nz;
     p.mass += (job / gathers) * nodes;
-    advance_tile<Order, T, false, false>(p, current + job*nodes, old + job*nodes, nullptr);
+    advance_plane<Order, T>(p, current + job*nodes, old + job*nodes, nullptr);
 }
 
 template<class T>

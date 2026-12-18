@@ -44,7 +44,7 @@ jobs:
         run: |
           python -m pip install -e ".[bindings,test]"
           cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
-            -DWAVESLEUTH_ENABLE_OPENMP=ON -DWAVESLEUTH_BUILD_BENCHMARKS=ON -DWAVESLEUTH_BUILD_PYTHON=ON \
+            -DWAVESLEUTH_ENABLE_OPENMP=ON -DWAVESLEUTH_BUILD_PYTHON=ON \
             -DPython_EXECUTABLE="$(command -v python)"
           cmake --build build/release --parallel 2
           ctest --test-dir build/release --output-on-failure --no-tests=error

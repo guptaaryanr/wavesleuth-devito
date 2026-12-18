@@ -13,10 +13,10 @@ from zlib import error as CompressionError
 
 import numpy as np
 
+from benchmarks import write
 from wavesleuth_devito.monitoring import detection, environment, imaging, observations
 
 from . import detection as experiments
-from . import write
 
 # Cohorts, counts and peak speed decreases in m/s. Keep the nominal scan frozen.
 CASES = (("calibration", 19999, 0), ("nominal", 20000, 0), ("source", 4000, 0),

@@ -1,19 +1,17 @@
 """Time and verify the complete circle-easy workflow and fixed-observation searches."""
 
 import argparse
-import csv
 import hashlib
 import os
-import subprocess
-import sys
 from dataclasses import asdict
-from itertools import permutations
 from pathlib import Path
 from statistics import median
+from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 import numpy as np
 
+from benchmarks import launch, write
 from wavesleuth_devito.backends import ForwardConfig
 from wavesleuth_devito.backends.native import native_module
 from wavesleuth_devito.challenge import make_challenge_world, run_challenge
@@ -223,33 +221,7 @@ def inspect_search(recon, world, grid, levels):
     }, scores, np.argsort(order) + 1
 
 
-def write_csv(path, rows):
-    with path.open("w", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=rows[0], lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def control(directory):
-    """Balance position in each triplet when investigating batched GPU timing drift."""
-    expected = {n: load_json(directory / "batched" / f"g5-r{n}.json")["search"] for n in (1, 2, 3)}
-    fixed = directory / "fixed.npz"
-    rows = []
-    for cycle, levels in enumerate([(1, 2, 3), *permutations((1, 2, 3))]):
-        for position, n in enumerate(levels, start=1):
-            start = perf_counter_ns()
-            recon = grid_search_circle(fixed, candidate_grid_size=5, refine_levels=n,
-                                       search_strategy="joint", mismatch_mode="differential",
-                                       metric="l2", quiet=True, **METHODS["batched"])
-            elapsed = perf_counter_ns() - start
-            same_search(expected[n], recon)
-            check_workload(recon, METHODS["batched"])
-            if cycle:
-                rows.append(dict(cycle=cycle, position=position, refinement=n, elapsed_ms=elapsed / 1e6))
-    write_csv(directory / "challenge-control.csv", rows)
-
-
-def summarize(directory, default_only):
+def summarize(directory, default_only, output_dir):
     run = load_run_npz(directory / "fixed.npz")
     world = world_from_run(run)
     require(run["receiver_traces"].shape == (3, 360, 10), "Unexpected circle-easy acquisition")
@@ -311,55 +283,37 @@ def summarize(directory, default_only):
                              observation_max_abs=observation_error, background_max_abs=background_error,
                              prediction_max_abs=maximum,
                              predictions_sha256=hashlib.sha256(predicted.tobytes()).hexdigest()))
-    write_csv(directory / "challenge.csv", rows)
-    write_csv(directory / "challenge-times.csv", samples)
-    write_csv(directory / "challenge-ranks.csv", ranks)
+    write(output_dir / "challenge.csv", rows)
+    write(output_dir / "challenge-times.csv", samples)
+    write(output_dir / "challenge-ranks.csv", ranks)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directory", type=Path, default=Path("runs/benchmarks/inversion"))
+    parser.add_argument("--out-dir", type=Path, default=Path("runs/benchmarks/inversion"))
     parser.add_argument("--quick", action="store_true", help="Run one default repeat per method")
     parser.add_argument("--default-only", action="store_true", help="Use normal repeat counts on the default budget only")
-    parser.add_argument("--control", action="store_true", help="Check timing drift after a full benchmark")
     parser.add_argument("--worker", choices=METHODS, help=argparse.SUPPRESS)
     args = parser.parse_args()
     default_only = args.default_only or args.quick
-    directory = args.directory.resolve()
+    directory = args.out_dir.resolve()
     if args.worker:
-        if args.control:
-            control(directory)
-        else:
-            worker(directory, args.worker, args.quick, default_only)
+        worker(directory, args.worker, args.quick, default_only)
         return
     # The first native import can pin this process to one core. A worker
     # would then inherit a one-core affinity mask before setting up its team.
     os.environ["OMP_PROC_BIND"] = "false"
     os.environ.pop("OMP_PLACES", None)
-    if not args.control:
-        directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
+    flags = ["--quick"] if args.quick else (["--default-only"] if default_only else [])
+    with TemporaryDirectory(dir=directory) as scratch:
         world, _ = make_challenge_world("circle-easy")
-        simulate_world(world, backend="optimized", quiet=True, out_path=str(directory / "fixed.npz"),
+        simulate_world(world, backend="optimized", quiet=True, out_path=str(Path(scratch) / "fixed.npz"),
                        save_wavefield=False)
-    for method in ("batched",) if args.control else METHODS:
-        threads = 4 if method == "candidates" else 1
-        env = dict(os.environ, OMP_DYNAMIC="false", OMP_NUM_THREADS=str(threads),
-                   OMP_PROC_BIND="spread", OMP_PLACES="threads", GOMP_SPINCOUNT="10000",
-                   OPENBLAS_NUM_THREADS="1", MPLBACKEND="Agg")
-        for key in ("OMP_WAIT_POLICY", "OMP_THREAD_LIMIT", "OMP_SCHEDULE"):
-            env.pop(key, None)
-        command = [sys.executable, __file__, "--worker", method, "--directory", str(directory)]
-        if default_only:
-            command.append("--default-only")
-        if args.quick:
-            command.append("--quick")
-        if args.control:
-            command.append("--control")
-        if threads == 1:
-            command = ["taskset", "-c", "0", *command]
-        subprocess.run(command, check=True, env=env)
-    if not args.control:
-        summarize(directory, default_only)
+        for method in METHODS:
+            threads = 4 if method == "candidates" else 1
+            launch("benchmarks.inversion.challenge_batch", scratch, threads, method, *flags)
+        summarize(Path(scratch), default_only, directory)
 
 
 if __name__ == "__main__":

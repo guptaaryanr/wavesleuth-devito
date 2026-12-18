@@ -1,11 +1,13 @@
 """Reduce per-repetition MPI measurements and check the partition cost model."""
 
 import argparse
-from collections import defaultdict
 import csv
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+
+from benchmarks import write
 
 
 def breakdown(path):
@@ -112,10 +114,7 @@ if __name__ == "__main__":
     fields = ("problem", "method", "scaling", "ranks", "threads", "placement")
     table = sorted(breakdown(args.input), key=lambda row: tuple(row[name] for name in fields))
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    with (args.out_dir/"summary.csv").open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, table[0], lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(table)
+    write(args.out_dir/"summary.csv", table)
     if {row["scaling"] for row in table} == {"strong", "weak"} and all(
             row["efficiency"] is not None for row in table):
         plot(table, args.out_dir/"scaling.png")

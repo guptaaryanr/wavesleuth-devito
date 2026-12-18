@@ -1,5 +1,4 @@
-#include <wavesleuth/acoustic.hpp>
-#include "device.hpp"
+#include "forward_checks.hpp"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -7,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -20,19 +18,10 @@
 
 namespace {
 using namespace wavesleuth;
+using namespace wavesleuth::test;
 
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
-}
-
-template<class Error, class F>
-void expect(F operation) {
-    try {
-        operation();
-    } catch (const Error&) {
-        return;
-    }
-    throw std::runtime_error("Missing solver exception");
 }
 
 // Independent high-frequency Dirichlet mode, including the two starting planes.
@@ -62,9 +51,9 @@ void stability(Execution execution, int order, bool quick) {
     auto wave = std::move(stepper);
     // A failed replacement must leave both time levels and the original model live.
     model.back() = static_cast<T>(1.01 / 0.999);
-    expect<std::invalid_argument>([&] { wave.set_velocity(model); });
+    expect_error<std::invalid_argument>([&] { wave.set_velocity(model); });
     model.back() = std::numeric_limits<T>::quiet_NaN();
-    expect<std::invalid_argument>([&] { wave.advance(model); });
+    expect_error<std::invalid_argument>([&] { wave.advance(model); });
     double maximum = 0;
     for (int k = 2; k <= (quick ? 5 : 400); ++k) {
         wave.advance();
@@ -82,77 +71,12 @@ void stability(Execution execution, int order, bool quick) {
     std::fill(u0.begin(), u0.end(), T{0});
     u0[n * n / 2] = std::numeric_limits<T>::max();
     wave.reset({}, u0);
-    expect<std::overflow_error>([&] { wave.advance(); });
+    expect_error<std::overflow_error>([&] { wave.advance(); });
     wave.reset();
     wave.advance();
     const auto recovered = wave.current();
     check(std::all_of(recovered.begin(), recovered.end(), [](T v) { return v == 0; }),
           "Device state survived a reset after overflow");
-}
-
-// Definitions and predeclared thresholds in docs/verification.md.
-struct Errors {
-    double relative{}, peak{}, absolute{};
-    std::size_t changed{};
-
-    template<class T>
-    void compare(const std::vector<T>& reference, const std::vector<T>& actual, std::size_t nt) {
-        check(reference.size() == actual.size(), "Incorrect array size");
-        double sum = 0, scale = 0, err = 0, maximum = 0;
-        for (std::size_t i = 0; i < reference.size(); ++i) {
-            const double u = reference[i], diff = actual[i] - u;
-            check(std::isfinite(diff), "Nonfinite comparison");
-            sum += u * u;
-            scale = std::max(scale, std::abs(u));
-            err += diff * diff;
-            maximum = std::max(maximum, std::abs(diff));
-            changed += diff != 0;
-        }
-        const double bound = 4 * std::max<std::size_t>(16, nt - 2) * std::numeric_limits<T>::epsilon();
-        if (sum > 0) relative = std::max(relative, std::sqrt(err / sum));
-        if (scale > 0) peak = std::max(peak, maximum / scale);
-        absolute = std::max(absolute, maximum);
-        if (err > bound * bound * sum || maximum > 2 * bound * scale) {
-            std::cerr << "error_norm=" << std::sqrt(err) << " reference_norm=" << std::sqrt(sum)
-                      << " absolute_max=" << maximum << " reference_peak=" << scale << '\n';
-            throw std::runtime_error("CUDA comparison exceeded tolerance");
-        }
-    }
-
-    void report(const char* name) const {
-        std::cout << ' ' << name << " relative_L2=" << relative << " relative_peak=" << peak
-                  << " max_absolute=" << absolute << " changed=" << changed << '\n';
-    }
-};
-
-struct Comparisons {
-    Errors traces, final, snapshots;
-    int cases{};
-
-    template<class T>
-    void compare(const ForwardResult<T>& a, const ForwardResult<T>& b, std::size_t nt) {
-        traces.compare(a.traces, b.traces, nt);
-        final.compare(a.final_wavefield, b.final_wavefield, nt);
-        snapshots.compare(a.snapshots, b.snapshots, nt);
-        ++cases;
-    }
-
-    void report(const char* name) const {
-        std::cout << "against=" << name << " cases=" << cases << '\n';
-        traces.report("traces");
-        final.report("final");
-        snapshots.report("snapshots");
-    }
-};
-
-template<class T>
-void identical(const ForwardResult<T>& a, const ForwardResult<T>& b) {
-    const auto same = [](const auto& x, const auto& y) {
-        return x.size() == y.size() &&
-               (x.empty() || std::memcmp(x.data(), y.data(), x.size() * sizeof(T)) == 0);
-    };
-    check(same(a.traces, b.traces) && same(a.final_wavefield, b.final_wavefield) &&
-          same(a.snapshots, b.snapshots), "CUDA replay changed output bytes");
 }
 
 template<class T>
@@ -162,12 +86,12 @@ void reuse(ForwardSolver<T>& solver, const std::vector<T>& model, const ForwardR
     solver.run(other, result);
     check(result.traces != first.traces, "Missing material sensitivity");
     other.back() = 0;
-    expect<std::invalid_argument>([&] { solver.run(other, result); });
+    expect_error<std::invalid_argument>([&] { solver.run(other, result); });
     result.traces = model;
     solver.run(result.traces, result);
     identical(first, result);
     auto moved = std::move(solver);
-    expect<std::logic_error>([&] { solver.run(model, result); });
+    expect_error<std::logic_error>([&] { solver.run(model, result); });
     solver = std::move(moved);
     result.final_wavefield = model;
     solver.run(result.final_wavefield, result, false);
@@ -208,53 +132,23 @@ ForwardConfig configuration(Trial trial, int order, Boundary boundary) {
     return {scheme, trial.nt, trial.nt == 3 ? 1.5 / dt : 18, std::move(acq), trial.save};
 }
 
-// The benchmark hook selects a kernel. The solver borrows the profile until destruction.
-template<class T>
-ForwardResult<T> experiment(const ForwardConfig& cfg, const std::vector<T>& model,
-                            detail::Launch launch) {
-    detail::CudaProfile profile;
-    ForwardSolver<T> solver(cfg, Execution::cuda_baseline);
-    detail::CudaExperiment::measure(solver, launch, profile);
-    ForwardResult<T> result;
-    solver.run(model, result);
-    return result;
-}
-
 template<class T>
 void check_grid_stride(int order, Comparisons& errors) {
-    // Block rows 0 and 1 must each load a second tile after the 65,535-row cap.
-    const Scheme scheme{{{65537, 5}, 65536, 4}, 0.25, order, Boundary::zero_exterior};
-    const ForwardConfig cfg{scheme, 4, 6, {{{65535, 2}}, {{65536, 2}}}, false};
+    // The last two rows need a second pass of the 32 x 8 production launch.
+    constexpr std::size_t last = 65535 * 8 + 1;
+    const Scheme scheme{{{last + 1, 5}, last, 4}, 0.25, order, Boundary::zero_exterior};
+    const ForwardConfig cfg{scheme, 4, 6, {{{last - 1, 2}}, {{last, 2}}}, false};
     const std::vector<T> model(scheme.grid.shape.size(), T{1});
     ForwardResult<T> reference;
     ForwardSolver<T>(cfg).run(model, reference);
-    const auto gpu = experiment(cfg, model, {32, 1, false, true, false});
+    ForwardResult<T> gpu;
+    ForwardSolver<T>(cfg, Execution::cuda).run(model, gpu);
     errors.compare(reference, gpu, cfg.nt);
-    // The peak kick at row 65535 is k². Only a stencil update can reach row 65536.
+    // The peak kick on the penultimate row is k². Only a stencil update can reach the last row.
     const double expected = (order == 2 ? 1.0 : 4.0 / 3) / 256;
     check(gpu.traces.at(1) == 0 &&
           std::abs(gpu.traces.at(2) - expected) <= 8 * std::numeric_limits<T>::epsilon() * expected,
-          "Tiled grid stride missed the final row");
-}
-
-template<class T>
-void overflow(Execution execution) {
-    // The two controls overflow on injection and on the following update.
-    const double dt = std::sqrt(static_cast<double>(std::numeric_limits<T>::max())) / 16;
-    const Scheme scheme{{{9, 9}, 48 * dt, 48 * dt}, dt, 2};
-    for (std::size_t count : {128, 80}) {
-        const std::size_t nt = count == 128 ? 3 : 4;
-        Acquisition sources{std::vector<Point>(count, {24 * dt, 24 * dt}), {{0, 0}}};
-        ForwardSolver<T> solver({scheme, nt, 1.5 / dt, sources, true}, execution);
-        const std::vector<T> safe(81, T{0.5}), large(81, T{1.5});
-        ForwardResult<T> expected, result;
-        solver.run(safe, expected);
-        const T centre = expected.final_wavefield.at(40);
-        check(centre > 0 && std::isfinite(centre), "Invalid overflow control");
-        expect<std::overflow_error>([&] { solver.run(large, result); });
-        solver.run(safe, result);
-        identical(expected, result);
-    }
+          "Grid stride missed the final row");
 }
 
 template<class T>
@@ -268,13 +162,13 @@ void suite(Execution execution, bool quick) {
         {{32, 64}, 71, sequential, true}, {{65, 67}, 97, simultaneous, false},
         {{32, 64}, 71, sequential, true, Variant::decimal},
     };
-    Comparisons serial, decimal, tiled, transposed, fused, tall;
+    Comparisons serial, decimal, tall;
 #ifdef _OPENMP
     Comparisons threaded;
 #endif
     for (int order : {2, 4}) {
         stability<T>(execution, order, quick);
-        if (execution == Execution::cuda_baseline) check_grid_stride<T>(order, tall);
+        if (execution == Execution::cuda) check_grid_stride<T>(order, tall);
         for (auto boundary : {Boundary::zero_exterior, Boundary::dirichlet, Boundary::sponge}) {
             for (auto trial : trials) {
                 if (quick) trial.nt = std::min<std::size_t>(trial.nt, 5);
@@ -291,14 +185,6 @@ void suite(Execution execution, bool quick) {
                     device.run(model, gpu);
                     serial.compare(reference, gpu, cfg.nt);
                     if (trial.variant == Variant::decimal) decimal.compare(reference, gpu, cfg.nt);
-                    if (execution == Execution::cuda_baseline && trial.variant == Variant::dense) {
-                        const auto compare_launch = [&](detail::Launch launch, Comparisons& errors) {
-                            errors.compare(reference, experiment(cfg, model, launch), cfg.nt);
-                        };
-                        compare_launch({32, 8, false, true, false}, tiled);
-                        compare_launch({32, 8, true, false, false}, transposed);
-                        compare_launch({32, 8, false, false, true}, fused);
-                    }
 #ifdef _OPENMP
                     ForwardSolver<T>(cfg, Execution::openmp).run(model, reference);
                     threaded.compare(reference, gpu, cfg.nt);
@@ -315,16 +201,11 @@ void suite(Execution execution, bool quick) {
     }
     serial.report("reference");
     decimal.report("reference_decimal_subset");
-    if (execution == Execution::cuda_baseline) {
-        tiled.report("reference_tiled");
-        transposed.report("reference_transposed");
-        fused.report("reference_fused");
-        tall.report("reference_grid_stride");
-    }
+    if (execution == Execution::cuda) tall.report("reference_grid_stride");
 #ifdef _OPENMP
     threaded.report("openmp");
 #endif
-    overflow<T>(execution);
+    check_overflow<T>(execution);
 }
 }  // namespace
 

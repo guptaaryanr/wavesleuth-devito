@@ -744,21 +744,10 @@ def world_with_noise(
     return noisy
 
 
-def make_demo_world() -> dict[str, Any]:
-    """Return a small crossfire circle world for the end-to-end demo."""
-    world = make_default_world("circle", name="wavesleuth_demo", acquisition="crossfire")
-    world["grid"].update({"nx": 52, "nz": 52, "extent_x": 1.0, "extent_z": 1.0})
-    world["simulation"].update(
-        {
-            "nt": 360,
-            "dt": 0.0015,
-            "space_order": 4,
-            "source_frequency": 18.0,
-            "shot_mode": "sequential",
-            "boundary": "sponge",
-            "sponge_width": 5,
-            "sponge_strength": 12.0,
-        }
-    )
+def make_demo_world(kind: str = "circle") -> dict[str, Any]:
+    """Small crossfire survey shared by challenges and active sensing."""
+    world = make_default_world(kind, name="wavesleuth_demo", acquisition="crossfire")
+    world["grid"].update(nx=52, nz=52)
+    world["simulation"].update(source_frequency=18.0, boundary="sponge", sponge_width=5, sponge_strength=12.0)
     validate_world(world)
     return world

@@ -1,25 +1,18 @@
 """Compare field recovery, coverage, wave-cycle ambiguity and reflection symmetry."""
 
 import argparse
-import csv
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import TwoSlopeNorm
+from wavesleuth_native import Forward64
 
+from benchmarks import write
 from wavesleuth_devito.backends import ForwardConfig
 from wavesleuth_devito.field import reconstruct_field
 from wavesleuth_devito.world import make_default_world
-from wavesleuth_native import Forward64
-
-
-def write(path, rows):
-    with path.open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, rows[0], lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
 
 
 def survey():

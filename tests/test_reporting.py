@@ -8,37 +8,10 @@ import pytest
 from wavesleuth_devito.io import save_json
 from wavesleuth_devito.report import generate_html_report
 from wavesleuth_devito.uncertainty import uncertainty_summary
-from wavesleuth_devito.world import make_demo_world
 
 
-def test_report_backfills_velocity_error_and_staged_note(tmp_path) -> None:
-    world = make_demo_world()
-    recon = {
-        "world": world,
-        "world_name": world["name"],
-        "true_center": {
-            "center_x": 0.55,
-            "center_z": 0.52,
-            "radius": 0.12,
-            "anomaly_velocity": 2.2,
-        },
-        "best_candidate": {
-            "center_x": 0.55,
-            "center_z": 0.52,
-            "radius": 0.12,
-            "anomaly_velocity": 2.41,
-            "mismatch": 0.1,
-        },
-        "score": {"supported": True, "iou": 1.0, "center_error": 0.0, "normalized_center_error": 0.0, "radius_error": 0.0},
-        "objective": {},
-        "search": {"search_strategy": "staged"},
-        "candidate_grid": {"forward_runs": 1},
-        "candidates": [
-            {"center_x": 0.55, "center_z": 0.52, "radius": 0.12, "anomaly_velocity": 2.41, "mismatch": 0.1}
-        ],
-        "mismatch_map": [[0.1]],
-        "notes": [],
-    }
+def test_report_backfills_velocity_error_and_staged_note(tmp_path, staged_reconstruction) -> None:
+    recon = staged_reconstruction
     recon_path = tmp_path / "recon.json"
     save_json(recon, recon_path)
     report_path = generate_html_report(recon_path, tmp_path / "report.html")

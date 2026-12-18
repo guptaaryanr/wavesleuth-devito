@@ -2,13 +2,13 @@
 
 import argparse
 import csv
-from dataclasses import asdict, dataclass, replace
 import json
-from pathlib import Path
 import resource
-from statistics import median
 import subprocess
 import sys
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from statistics import median
 from time import perf_counter_ns
 
 import numpy as np
@@ -122,49 +122,11 @@ def measure(trial):
                 trial1_ms=times[0], trial2_ms=times[1], trial3_ms=times[2], median_ms=median(times))
 
 
-def underflow_control():
-    """Isolate FP32 arithmetic effects on x86-64 without changing the solver."""
-    import ctypes
-    import tempfile
-
-    # Keep NumPy's machine constants independent of the subsequent mode.
-    np.finfo(np.float32)
-    source = """
-    #include <immintrin.h>
-    unsigned mode(void) { return _mm_getcsr(); }
-    void set_mode(unsigned x) { _mm_setcsr(x); }
-    unsigned mask(void) { return _MM_FLUSH_ZERO_ON | _MM_DENORMALS_ZERO_ON; }
-    """
-    keys = ["subnormal_samples", "loss", "gradient_norm", "trial1_ms", "trial2_ms", "trial3_ms", "median_ms"]
-    writer = csv.DictWriter(sys.stdout, ["mode", *keys], lineterminator="\n")
-    writer.writeheader()
-    with tempfile.TemporaryDirectory() as tmp:
-        path = str(Path(tmp) / "mode.so")
-        subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-o", path, "-"], input=source, text=True, check=True)
-        lib = ctypes.CDLL(path)
-        lib.set_mode.restype = None
-        saved, mask = lib.mode(), lib.mask()
-        try:
-            for flush in (False, True, True, False):
-                lib.set_mode(saved | mask if flush else saved & ~mask)
-                if lib.mode() & mask != (mask if flush else 0):
-                    raise RuntimeError("Could not select the requested underflow mode")
-                row = measure(Trial(bits=32))
-                writer.writerow(dict(mode="daz_ftz" if flush else "gradual", **{k: row[k] for k in keys}))
-        finally:
-            lib.set_mode(saved)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--cuda", action="store_true", help="Include native CUDA full history")
-    group.add_argument("--underflow-control", action="store_true", help="Compare FP32 modes on x86-64 with cc")
+    parser.add_argument("--cuda", action="store_true", help="Include native CUDA full history")
     parser.add_argument("--case", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.underflow_control:
-        underflow_control()
-        return
     if args.case:
         print(json.dumps(measure(Trial(**json.loads(args.case)))))
         return

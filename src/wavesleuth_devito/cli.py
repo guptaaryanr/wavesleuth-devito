@@ -25,7 +25,7 @@ from .challenge import (
 )
 from .change import invert_change
 from .exceptions import DevitoUnavailableError, WaveSleuthError
-from .experiments import compare_acquisitions, run_demo
+from .experiments import compare_acquisitions
 from .field import invert_field
 from .inversion import grid_search_circle, grid_search_ellipse
 from .io import load_json, load_world, save_world
@@ -267,21 +267,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_leader.add_argument("paths", nargs="+", help="Files or directories to scan.")
     p_leader.set_defaults(func=cmd_leaderboard)
 
-    p_demo = subparsers.add_parser("demo", help="Run a complete tiny pipeline.")
-    p_demo.add_argument("--out-dir", required=True, help="Output directory for demo files.")
-    p_demo.add_argument("--candidate-grid-size", type=int, default=5)
-    p_demo.add_argument("--refine-levels", type=int, default=1)
-    p_demo.add_argument("--mismatch-mode", choices=["raw", "differential"], default="differential")
-    p_demo.add_argument("--metric", choices=["l2", "correlation"], default="l2")
-    p_demo.add_argument("--search-strategy", choices=["auto", "joint", "staged"], default="auto")
-    p_demo.add_argument("--top-k-refine", type=int, default=5)
-    p_demo.add_argument("--final-refine-top-k", type=int, default=1)
-    p_demo.add_argument("--search-radius", action="store_true")
-    p_demo.add_argument("--search-velocity", action="store_true")
-    p_demo.add_argument("--noise-level", type=float, default=0.0)
-    p_demo.add_argument("--quiet", action="store_true")
-    p_demo.set_defaults(func=cmd_demo)
-
     p_active = subparsers.add_parser("active-demo", help="Run a multi-round active-sensing demo.")
     p_active.add_argument("--out-dir", required=True, help="Output directory for active-sensing files.")
     p_active.add_argument("--kind", choices=["circle", "ellipse"], default="circle")
@@ -328,7 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_suite_report.add_argument("--active-paths", nargs="*", default=[], help="Active-demo output dirs or summaries.")
     p_suite_report.set_defaults(func=cmd_suite_report)
 
-    for command in (p_simulate, p_invert, p_compare, p_challenge, p_demo, p_active, p_suite):
+    for command in (p_simulate, p_invert, p_compare, p_challenge, p_active, p_suite):
         command.add_argument(
             "--backend", choices=tuple(FORWARD_BACKENDS), default=DEFAULT_BACKEND,
             help="Forward solver for this run (default: %(default)s).",
@@ -606,26 +591,6 @@ def cmd_leaderboard(args: argparse.Namespace) -> int:
 
 def cmd_score_challenge(args: argparse.Namespace) -> int:
     _json_print(score_challenge_directory(args.challenge_dir, reconstruction_path=args.reconstruction, update_reconstruction=args.update_reconstruction, out_path=args.out))
-    return 0
-
-
-def cmd_demo(args: argparse.Namespace) -> int:
-    summary = run_demo(
-        args.out_dir,
-        candidate_grid_size=args.candidate_grid_size,
-        refine_levels=args.refine_levels,
-        mismatch_mode=args.mismatch_mode,
-        metric=args.metric,
-        search_strategy=args.search_strategy,
-        top_k_refine=args.top_k_refine,
-        final_refine_top_k=args.final_refine_top_k,
-        search_radius=args.search_radius,
-        search_velocity=args.search_velocity,
-        noise_level=args.noise_level,
-        quiet=args.quiet,
-        backend=args.backend,
-    )
-    _json_print(summary)
     return 0
 
 
