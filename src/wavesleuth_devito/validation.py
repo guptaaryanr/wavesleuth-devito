@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import platform
 from pathlib import Path
 from typing import Any, Iterable
@@ -393,6 +394,54 @@ def validate_active_directory(path: str | Path) -> dict[str, Any]:
     return _status(not errors, kind="active", path=str(raw), errors=errors, warnings=warnings, **extra)
 
 
+def _monitor_support(shape: tuple[int, int, int], coverage: float, insufficient: bool) -> bool:
+    """Bound complete windows from the raw count without assuming a dropout pattern."""
+    shots, nt, receivers = shape
+    width = 5
+    per_trace = nt - 2 - (width - 1)  # neither outer time sample is written
+    per_shot = receivers * per_trace
+    total = shots * per_shot
+    required = math.ceil(.70 * total)
+    samples = shots * receivers * nt
+    if insufficient:
+        # One hole spoils at most five windows. Either quality threshold can fail.
+        lost = min(per_shot - math.ceil(.50 * per_shot), total - required) + 1
+        return coverage <= (samples - math.ceil(lost / width)) / samples
+    # Even packed contiguously, k windows need k + 4 samples per contributing trace.
+    traces = math.ceil(required / per_trace)
+    return coverage >= (required + (width - 1) * traces) / samples
+
+
+def _monitor_ranks(nominal: float, p: float, calibration: dict) -> tuple[float, float]:
+    """Recover attainable ranks before comparing the rounded probabilities to cutoffs."""
+    def rank(value, label):
+        denominator = calibration[label]["count"] + 1
+        k = round(value * denominator)
+        if not 1 <= k <= denominator or not math.isclose(value, k / denominator, rel_tol=1e-12):
+            raise ValueError(f"unattainable {label} calibration rank")
+        return k / denominator
+
+    nominal = rank(nominal, "unchanged")
+    # Only the maximum is saved. If nominal wins, the smallest displaced
+    # rank must fit below it. Otherwise the displaced rank is known.
+    minimum = 1 / (calibration["displaced"]["count"] + 1)
+    if nominal >= minimum and math.isclose(p, nominal, rel_tol=1e-12):
+        return nominal, nominal
+    return nominal, rank(p, "displaced")
+
+
+def _monitor_number(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _monitor_matrix(values: list, shape: tuple[int, int]) -> np.ndarray:
+    # Preserve JSON types so a Boolean mixed into a row cannot become a float.
+    array = np.asarray(values, dtype=object)
+    if array.shape != shape or not all(_monitor_number(x) for x in array.flat):
+        raise ValueError("invalid diagnostic image or offsets")
+    return array
+
+
 def _validate_monitor(path: Path, data: dict, strict: bool) -> dict:
     """Validate a crosswell decision independently of its hidden scenario."""
     from .monitoring.detection import LOCATIONS
@@ -400,30 +449,10 @@ def _validate_monitor(path: Path, data: dict, strict: bool) -> dict:
     errors = []
     try:
         cfg = survey()
-        if data["backend"] not in ("native", "openmp", "cuda") or not 0 <= data["coverage"] <= 1:
-            errors.append("invalid backend or coverage")
-        result = data["decision"]
-        p, nominal = result["p_value"], result["nominal_p"]
-        image, point = data["image"], result["location"]
-        if p is None:
-            expected = "inconclusive"
-            if any(x is not None for x in (image, nominal, result["score"])):
-                errors.append("unexpected estimate for unavailable data")
-        else:
-            if not 0 < nominal <= p <= 1 or not np.isfinite(result["score"]):
-                errors.append("invalid empirical rank or score")
-            expected = ("detected" if p <= .05 else "inconclusive" if p <= .20 or nominal <= .05
-                        else "no detection")
-            field, offsets = np.asarray(image["speed_loss_m_s"]), np.asarray(image["offsets"])
-            if (image["treatment"] not in ("joint", "project") or field.shape != cfg.shape
-                    or not np.isfinite(field).all() or np.any(field[~region(cfg)])
-                    or offsets.shape != (len(cfg.sources), 2) or not np.isfinite(offsets).all()
-                    or not 0 <= image["relative_residual"] <= 1e-5
-                    or type(image["iterations"]) is not int or not 0 <= image["iterations"] <= 100):
-                errors.append("invalid diagnostic image or solve")
-        if (result["outcome"] != expected or (point is not None) != (expected == "detected")
-                or point is not None and tuple(point) not in LOCATIONS):
-            errors.append("inconsistent decision or location")
+        coverage = data["coverage"]
+        if (data["backend"] not in ("native", "openmp", "cuda")
+                or not _monitor_number(coverage) or not 0 <= coverage <= 1):
+            raise ValueError("invalid backend or coverage")
         if strict:
             if (data["project"] != PROJECT_NAME or data["schema_version"] != ARTIFACT_SCHEMA_VERSION
                     or not data["created_utc"] or not data["version"]):
@@ -433,8 +462,54 @@ def _validate_monitor(path: Path, data: dict, strict: bool) -> dict:
                 digest = catalog["sha256"]
                 if (type(catalog["count"]) is not int or catalog["count"] < 19
                         or len(digest) != 64 or len(bytes.fromhex(digest)) != 32):
-                    errors.append("invalid calibration identity")
-    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError("invalid calibration identity")
+        result = data["decision"]
+        if not isinstance(result, dict):
+            raise ValueError("expected a monitoring decision object")
+        p, nominal = result["p_value"], result["nominal_p"]
+        image, point = data["image"], result["location"]
+        reason = result["reason"] if strict else None
+        if p is None:
+            expected = "inconclusive"
+            if any(x is not None for x in (image, nominal, result["score"])):
+                errors.append("unexpected estimate for unavailable data")
+            if strict and reason not in ("insufficient coverage", "silent reference shot"):
+                errors.append("invalid reason for an unscored decision")
+        else:
+            if (not all(_monitor_number(x) for x in (nominal, p, result["score"]))
+                    or not 0 < nominal <= 1 or not 0 < p <= 1):
+                raise ValueError("invalid empirical rank or score")
+            if strict:
+                nominal, p = _monitor_ranks(nominal, p, data["calibration"])
+            if p < nominal:
+                errors.append("conservative probability below nominal rank")
+            if p <= .05:
+                expected, explanation = "detected", "upper 5% of unchanged repeats"
+            elif nominal <= .05:
+                expected, explanation = "inconclusive", "depends on instrument repeatability"
+            elif p <= .20:
+                expected, explanation = "inconclusive", "borderline rank"
+            else:
+                expected, explanation = "no detection", "consistent with unchanged repeats"
+            if strict and reason != explanation:
+                errors.append("inconsistent decision reason")
+            if not isinstance(image, dict):
+                raise ValueError("a scored decision requires a diagnostic image")
+            field = _monitor_matrix(image["speed_loss_m_s"], cfg.shape)
+            _monitor_matrix(image["offsets"], (len(cfg.sources), 2))
+            residual = image["relative_residual"]
+            if (image["treatment"] not in ("joint", "project") or np.any(field[~region(cfg)])
+                    or not _monitor_number(residual) or not 0 <= residual <= 1e-5
+                    or type(image["iterations"]) is not int or not 0 <= image["iterations"] <= 100):
+                errors.append("invalid diagnostic image or solve")
+        if strict and not _monitor_support(cfg.trace_shape, coverage, reason == "insufficient coverage"):
+            errors.append("raw coverage incompatible with usable measurement windows")
+        if (result["outcome"] != expected or (point is not None) != (expected == "detected")
+                or point is not None and (not isinstance(point, list) or tuple(point) not in LOCATIONS)):
+            errors.append("inconsistent decision or location")
+    except KeyError as exc:
+        errors.append(f"missing monitoring field {exc}")
+    except (TypeError, ValueError, OverflowError) as exc:
         errors.append(str(exc))
     return _status(not errors, kind="monitor", path=str(path), errors=errors)
 
