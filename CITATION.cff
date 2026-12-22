@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use WaveSleuth for research, cite the exact release used."
+title: "WaveSleuth: Acoustic inversion and monitoring"
+type: software
+version: "2.0.0"
+date-released: "2026-12-18"
+authors:
+  - family-names: Gupta
+    given-names: Aryan
+    orcid: "https://orcid.org/0009-0001-8179-5145"
+license: MIT
+repository-code: "https://github.com/guptaaryanr/wavesleuth-devito"
+url: "https://github.com/guptaaryanr/wavesleuth-devito/releases/tag/v2.0.0"
